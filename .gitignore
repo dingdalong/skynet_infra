@@ -1,0 +1,9 @@
+# 本机配置与运行期密钥严禁入仓（APISIX 运行目录由 apisix-ctl 强制限定在仓外）
+dev.local.env
+envs/*.local.env
+secrets/*
+!secrets/.gitkeep
+build/
+.DS_Store
+__pycache__/
+*.pyc

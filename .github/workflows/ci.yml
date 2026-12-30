@@ -1,0 +1,73 @@
+name: Skynet Infra CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_cross_repo_e2e:
+        description: "是否额外执行跨仓联调（test-ingress + test-shared-dev，需配置 SKYNET_GAME_READ_TOKEN）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      skynet_game_ref:
+        description: "跨仓联调拉取的 skynet_game 分支/标签/SHA"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Daily Check (Zero External Repo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run skynet_infra check
+        run: make check
+
+  cross-repo-e2e:
+    name: Cross-Repo E2E (skynet_game)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_cross_repo_e2e == 'true'
+    needs: [check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: skynet_infra
+          persist-credentials: false
+      - name: Check SKYNET_GAME_READ_TOKEN
+        env:
+          TOKEN: ${{ secrets.SKYNET_GAME_READ_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "缺少仓库 Secret SKYNET_GAME_READ_TOKEN（需对私有仓库 dingdalong/skynet_game 有 contents:read 权限）" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          repository: dingdalong/skynet_game
+          ref: ${{ inputs.skynet_game_ref }}
+          token: ${{ secrets.SKYNET_GAME_READ_TOKEN }}
+          submodules: recursive
+          path: skynet_game
+          persist-credentials: false
+      - name: Build skynet_game e2e images
+        run: make -C skynet_game/server build IMAGE_TAG=infra-e2e
+      - name: Run test-ingress and test-shared-dev
+        run: |
+          SKYNET_GAME_DIR="$PWD/skynet_game" \
+            GATE_IMAGE=skynet-game-gate:infra-e2e \
+            GAME_IMAGE=skynet-game-game:infra-e2e \
+            CENTER_IMAGE=skynet-game-center:infra-e2e \
+            make -C skynet_infra test-ingress
+          SKYNET_GAME_DIR="$PWD/skynet_game" make -C skynet_infra test-shared-dev

@@ -1,0 +1,79 @@
+groups:
+  - name: skynet-game
+    rules:
+      - alert: DatabaseWriteStuck
+        expr: database_pending_oldest_wait_seconds > 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "玩家存档写入积压超时 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 最老待写玩家存档已等待 {{ $value | printf \"%.1f\" }}s（超过 60s 持续 1 分钟），请立即检查 MongoDB 连通性与磁盘状态。"
+
+      - alert: DatabaseDeterministicWriteFailure
+        expr: increase(database_write_failures_total{kind="deterministic"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "发生确定性玩家存档写入失败 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 近 5 分钟出现确定性 MongoDB 写入失败（增量 {{ $value | printf \"%.0f\" }}），失败批次已审计丢弃，请到 Loki 查询 [audit] 交客服核查。"
+
+      - alert: ErrorAlertLogged
+        expr: increase(alert_sent_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "游戏节点上报错误告警 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 近 5 分钟触发了 .alert 错误告警（增量 {{ $value | printf \"%.0f\" }}），请到 Loki 查询 {instance=\"{{ $labels.host }}\", container=\"{{ $labels.container }}\", kind=\"alert\"}。"
+
+      - alert: PlayerRequestSlow
+        expr: |
+          (
+            histogram_quantile(0.99, sum by (instance, msg, le) (rate(agent_request_duration_seconds_bucket[5m]))) > 0.5
+          )
+          and
+          (
+            sum by (instance, msg) (increase(agent_request_duration_seconds_count[5m])) >= 20
+          )
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "玩家请求 p99 耗时过高 ({{ $labels.instance }} {{ $labels.msg }})"
+          description: "节点 {{ $labels.instance }} 消息 {{ $labels.msg }} 的 p99 延迟持续 5 分钟超过 0.5s（当前 {{ $value | printf \"%.3f\" }}s）。"
+
+      - alert: IngressSslCertExpiringSoon
+        expr: |
+          (
+            (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 < 15
+          )
+          and
+          (
+            (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 >= 5
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "接入层 TLS 证书即将在 15 天内过期 ({{ $labels.sni }})"
+          description: "接入节点 {{ $labels.instance }} 证书 {{ $labels.ssl_id }}（SNI={{ $labels.sni }}）剩余有效期 {{ $value | printf \"%.1f\" }} 天，请尽快通过 apisix-ctl.sh ssl-set 热更新。"
+
+      - alert: IngressSslCertExpiryCritical
+        expr: (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 < 5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "接入层 TLS 证书剩余不足 5 天或已过期 ({{ $labels.sni }})"
+          description: "接入节点 {{ $labels.instance }} 证书 {{ $labels.ssl_id }}（SNI={{ $labels.sni }}）剩余有效期仅 {{ $value | printf \"%.1f\" }} 天，请立即执行 apisix-ctl.sh ssl-set 热更新！"
+
+      - alert: GateWebSocketNotListening
+        expr: gate_ws_listening == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "网关未开放客户端 WebSocket 监听 ({{ $labels.instance }})"
+          description: "网关节点 {{ $labels.instance }} 已连续 2 分钟未开放客户端 WebSocket 监听（gate_ws_listening=0），请检查双向探活、gate_accepting_games 数量与端口绑定日志。"

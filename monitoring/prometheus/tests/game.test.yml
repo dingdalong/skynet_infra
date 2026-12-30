@@ -1,0 +1,144 @@
+rule_files:
+  - ../rules/game.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'database_pending_oldest_wait_seconds{instance="host-a/game",service=".database"}'
+        values: '0 65 70 75 80'
+      - series: 'database_write_failures_total{instance="host-a/game",service=".database",kind="deterministic"}'
+        values: '0 0 1 1 1'
+      - series: 'database_write_failures_total{instance="host-a/game",service=".database",kind="recoverable"}'
+        values: '0 1 2 3 4'
+      - series: 'alert_sent_total{instance="host-a/game",host="host-a",container="game-1",service=".alert"}'
+        values: '0 0 2 2 2'
+      # SlowReq: 5 分钟内请求量 >= 20 且所有请求落在 (0.5, 1] 桶，p99 > 0.5s -> 触发告警
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="0.5"}'
+        values: '0x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="1"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="+Inf"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="SlowReq"}'
+        values: '0+10x12'
+      # RareSlowReq: 5 分钟内仅 5 次请求（< 20），即使 p99 > 0.5s 也不触发误报
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="0.5"}'
+        values: '0x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="1"}'
+        values: '0+1x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="+Inf"}'
+        values: '0+1x12'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="RareSlowReq"}'
+        values: '0+1x12'
+      # FastReq: 请求量充足但落在 <= 0.05 桶，不触发告警
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="0.05"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="0.5"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="1"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="+Inf"}'
+        values: '0+10x12'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="FastReq"}'
+        values: '0+10x12'
+      # 接入层 TLS 证书到期监控（eval_time=15m 时 time()=900）：30天健康 / 10天 warning / 3天 critical
+      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="ok_cert",sni="ok.game.test"}'
+        values: '2592900x16'
+      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="warn_cert",sni="warn.game.test"}'
+        values: '864900x16'
+      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="crit_cert",sni="crit.game.test"}'
+        values: '260100x16'
+      # 网关 WS 监听状态：gate-down 持续 0 满 2m 触发并在 5m 恢复；gate-ok 恒 1 不触发；gate-blip 仅短暂 0（1m）不触发
+      - series: 'gate_ws_listening{instance="host-a/gate-down",service=".ws_gate"}'
+        values: '0 0 0 0 0 1 1'
+      - series: 'gate_ws_listening{instance="host-a/gate-ok",service=".ws_gate"}'
+        values: '1 1 1 1 1 1 1'
+      - series: 'gate_ws_listening{instance="host-a/gate-blip",service=".ws_gate"}'
+        values: '1 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DatabaseWriteStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: host-a/game
+              service: .database
+            exp_annotations:
+              summary: "玩家存档写入积压超时 (host-a/game)"
+              description: "节点 host-a/game 最老待写玩家存档已等待 75.0s（超过 60s 持续 1 分钟），请立即检查 MongoDB 连通性与磁盘状态。"
+      - eval_time: 3m
+        alertname: DatabaseDeterministicWriteFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: host-a/game
+              service: .database
+              kind: deterministic
+            exp_annotations:
+              summary: "发生确定性玩家存档写入失败 (host-a/game)"
+              description: "节点 host-a/game 近 5 分钟出现确定性 MongoDB 写入失败（增量 1），失败批次已审计丢弃，请到 Loki 查询 [audit] 交客服核查。"
+      - eval_time: 3m
+        alertname: ErrorAlertLogged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a/game
+              host: host-a
+              container: game-1
+              service: .alert
+            exp_annotations:
+              summary: "游戏节点上报错误告警 (host-a/game)"
+              description: "节点 host-a/game 近 5 分钟触发了 .alert 错误告警（增量 2），请到 Loki 查询 {instance=\"host-a\", container=\"game-1\", kind=\"alert\"}。"
+      - eval_time: 10m
+        alertname: PlayerRequestSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a/game
+              msg: SlowReq
+            exp_annotations:
+              summary: "玩家请求 p99 耗时过高 (host-a/game SlowReq)"
+              description: "节点 host-a/game 消息 SlowReq 的 p99 延迟持续 5 分钟超过 0.5s（当前 0.995s）。"
+      - eval_time: 15m
+        alertname: IngressSslCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: ingress-1/apisix_1
+              ssl_id: warn_cert
+              sni: warn.game.test
+            exp_annotations:
+              summary: "接入层 TLS 证书即将在 15 天内过期 (warn.game.test)"
+              description: "接入节点 ingress-1/apisix_1 证书 warn_cert（SNI=warn.game.test）剩余有效期 10.0 天，请尽快通过 apisix-ctl.sh ssl-set 热更新。"
+      - eval_time: 15m
+        alertname: IngressSslCertExpiryCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: ingress-1/apisix_1
+              ssl_id: crit_cert
+              sni: crit.game.test
+            exp_annotations:
+              summary: "接入层 TLS 证书剩余不足 5 天或已过期 (crit.game.test)"
+              description: "接入节点 ingress-1/apisix_1 证书 crit_cert（SNI=crit.game.test）剩余有效期仅 3.0 天，请立即执行 apisix-ctl.sh ssl-set 热更新！"
+      # 1m 时未满 2m 不触发
+      - eval_time: 1m
+        alertname: GateWebSocketNotListening
+        exp_alerts: []
+      # 2m 时仅 gate-down 持续 2m 触发，gate-ok 与短暂 1m 的 gate-blip 均不触发
+      - eval_time: 2m
+        alertname: GateWebSocketNotListening
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a/gate-down
+              service: .ws_gate
+            exp_annotations:
+              summary: "网关未开放客户端 WebSocket 监听 (host-a/gate-down)"
+              description: "网关节点 host-a/gate-down 已连续 2 分钟未开放客户端 WebSocket 监听（gate_ws_listening=0），请检查双向探活、gate_accepting_games 数量与端口绑定日志。"
+      # 5m 恢复为 1 后告警解除
+      - eval_time: 5m
+        alertname: GateWebSocketNotListening
+        exp_alerts: []
