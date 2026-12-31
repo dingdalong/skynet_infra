@@ -155,6 +155,13 @@ for path in sorted(dash_dir.glob("*.json")):
         raise AssertionError(f"重复的 Grafana 看板 uid={uid}: {seen_uids[uid]} 与 {path}")
     seen_uids[uid] = str(path)
 
+    if path.name != "host-containers.json":
+        assert all(link["includeVars"] for link in data["links"] if link["type"] == "dashboards")
+        for panel in panels:
+            for target in panel.get("targets", []):
+                expr = target.get("expr", "")
+                if path.name != "overview.json" or "ALERTS{" in expr or panel["type"] == "logs":
+                    assert 'app=~"$app"' in expr and 'area=~"$area"' in expr, (path, expr)
     panel_ids = set()
     for panel in panels:
         pid = panel.get("id")
@@ -276,15 +283,12 @@ default_mon_json=$(
 verify_rendered_monitoring "default-dir/monitor" 0 "$default_mon_json"
 
 # 7b. 外部 --project-dir 经 run.sh 渲染全部三套监控清单
-sh "$run_sh" --project-dir "$TMP_STATE" monitor check >/dev/null
 ext_mon_json=$(sh "$run_sh" --project-dir "$TMP_STATE" monitor config --format json)
 verify_rendered_monitoring "external-dir/monitor" 0 "$ext_mon_json"
 
-sh "$run_sh" --project-dir "$TMP_STATE" prod-monitor-center check >/dev/null
 ext_center_json=$(sh "$run_sh" --project-dir "$TMP_STATE" prod-monitor-center config --format json)
 verify_rendered_monitoring "external-dir/prod-monitor-center" 1 "$ext_center_json"
 
-sh "$run_sh" --project-dir "$TMP_STATE" prod-monitor-agent check >/dev/null
 ext_agent_json=$(sh "$run_sh" --project-dir "$TMP_STATE" prod-monitor-agent config --format json)
 verify_rendered_monitoring "external-dir/prod-monitor-agent" 0 "$ext_agent_json"
 

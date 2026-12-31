@@ -844,30 +844,18 @@ PY
 
         if [ ! -f "$local_f" ]; then
             tmp_lf="$PROJECT_DIR/envs/.$grp.local.env.tmp.$$"
-            if [ "$grp" = "ingress" ] && [ "$project_outside_repo" = "1" ]; then
-                python3 - "$INFRA_ROOT/envs/ingress.local.env.example" "$tmp_lf" "$PROJECT_DIR/ingress" <<'PY'
-import sys
-src, dst, ing_home = sys.argv[1], sys.argv[2], sys.argv[3]
-lines = []
-replaced = False
-with open(src, "r", encoding="utf-8") as fh:
-    for line in fh:
-        if line.startswith("INGRESS_HOME="):
-            lines.append(f"INGRESS_HOME={ing_home}\n")
-            replaced = True
-        else:
-            lines.append(line)
-if not replaced:
-    lines.append(f"INGRESS_HOME={ing_home}\n")
-with open(dst, "w", encoding="utf-8") as fh:
-    fh.writelines(lines)
-PY
-            else
-                cat "$INFRA_ROOT/envs/$grp.local.env.example" > "$tmp_lf"
-            fi
-            if [ "$grp" = "monitor" ]; then
-                chmod 0600 "$tmp_lf"
-            fi
+            (
+                umask 077
+                exec > "$tmp_lf"
+                if [ "$grp" = monitor ]; then
+                    grafana_pw=$(gen_hex_secret)
+                    sed "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=$grafana_pw/" "$INFRA_ROOT/envs/monitor.local.env.example"
+                elif [ "$grp" = ingress ] && [ "$project_outside_repo" = 1 ]; then
+                    awk -v home="$PROJECT_DIR/ingress" '/^INGRESS_HOME=/ { $0="INGRESS_HOME=" home } 1' "$INFRA_ROOT/envs/ingress.local.env.example"
+                else
+                    cat "$INFRA_ROOT/envs/$grp.local.env.example"
+                fi
+            )
             write_atomic_noclobber "$tmp_lf" "$local_f"
             printf '  [INIT] 已创建组配置模板: %s\n' "$local_f"
         else
@@ -924,10 +912,15 @@ init_cmd() {
         return 0
     fi
 
-    exec python3 - "$PROJECT_DIR" "$0" "$cli_groups" <<'PY'
+    if [ -n "$cli_groups" ]; then set -- --groups "$cli_groups"; fi
+    dev_locked init "$@"
+}
+
+dev_locked() {
+    exec python3 - "$PROJECT_DIR" "$0" "$@" <<'PY'
 import fcntl, hashlib, os, subprocess, sys
 
-project_dir, script_path, cli_groups = sys.argv[1], sys.argv[2], sys.argv[3]
+project_dir, script_path = sys.argv[1:3]
 digest = hashlib.sha256(os.path.realpath(project_dir).encode("utf-8")).hexdigest()[:16]
 lock_path = f"/tmp/skynet-infra-init-{digest}.lock"
 fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -935,9 +928,7 @@ try:
     fcntl.flock(fd, fcntl.LOCK_EX)
     env = os.environ.copy()
     env["_SKYNET_INFRA_INIT_LOCKED"] = "1"
-    cmd = ["sh", script_path, "--project-dir", project_dir, "dev", "init"]
-    if cli_groups:
-        cmd.extend(["--groups", cli_groups])
+    cmd = ["sh", script_path, "--project-dir", project_dir, "dev", *sys.argv[3:]]
     res = subprocess.run(cmd, env=env)
     sys.exit(res.returncode)
 finally:
@@ -983,46 +974,80 @@ ingress_ctl() {
 
 write_grant_env() {
     out_file=$1
-    area_id=$2
-    mongo_user=$3
-    mongo_pw=$4
-    redis_user=$5
-    redis_pw=$6
+    # 仅交付当前 grant 的项目、区号和业务账号，游戏机监听地址由下游决定。
     data_local="$PROJECT_DIR/envs/data.local.env"
     bind_host=$(read_env_value "$data_local" "DATA_BIND_HOST")
     [ -n "$bind_host" ] || bind_host="127.0.0.1"
+    adv_host=$(read_env_value "$data_local" "DATA_ADVERTISE_HOST")
+    [ -n "$adv_host" ] || adv_host="${DATA_ADVERTISE_HOST:-}"
     mongo_port=$(read_env_value "$data_local" "MONGO_PUBLISH_PORT")
     redis_port=$(read_env_value "$data_local" "REDIS_PUBLISH_PORT")
     [ -n "$mongo_port" ] || mongo_port="27017"
     [ -n "$redis_port" ] || redis_port="6379"
 
-    game_data_host="$bind_host"
-    gate_bind_host="127.0.0.1"
-    if [ "$bind_host" = "127.0.0.1" ] || [ "$bind_host" = "0.0.0.0" ]; then
-        if [ "$(uname -s)" = "Darwin" ]; then
-            game_data_host="host.docker.internal"
-        else
-            game_data_host=""
-        fi
+    game_data_host=""
+    GRANT_HOST_WARN=""
+    if [ -n "$adv_host" ]; then
+        case "$adv_host" in
+            0.0.0.0|*[[:space:]]*)
+                printf '错误: DATA_ADVERTISE_HOST 不能为 0.0.0.0 或含空白: %s\n' "$adv_host" >&2
+                exit 1
+                ;;
+            127.*)
+                if [ "$(uname -s)" != Darwin ]; then
+                    printf '错误: Linux 下 DATA_ADVERTISE_HOST 不能为回环地址 %s（游戏容器无法访问宿主机回环）\n' "$adv_host" >&2
+                    exit 1
+                fi
+                game_data_host="$adv_host"
+                ;;
+            *)
+                game_data_host="$adv_host"
+                ;;
+        esac
     else
-        gate_bind_host="$bind_host"
+        case "$bind_host" in
+            127.0.0.1)
+                if [ "$(uname -s)" = Darwin ]; then
+                    game_data_host="host.docker.internal"
+                else
+                    GRANT_HOST_WARN="Linux 下 DATA_BIND_HOST=127.0.0.1 对普通网桥游戏容器不可达，授权文件未写入 MONGO_HOST/REDIS_HOST；请改为私网/网桥 IP 或 0.0.0.0 + DATA_ADVERTISE_HOST 后重跑 dev up 与 dev grant。"
+                fi
+                ;;
+            0.0.0.0)
+                if [ "$(uname -s)" = Darwin ]; then
+                    game_data_host="host.docker.internal"
+                else
+                    GRANT_HOST_WARN="Linux 监听 DATA_BIND_HOST=0.0.0.0 且未配置 DATA_ADVERTISE_HOST，授权文件未写入 MONGO_HOST/REDIS_HOST；请在 envs/data.local.env 配置 DATA_ADVERTISE_HOST=<私网IP> 后重跑 dev grant，或交付前手动补齐连接地址。"
+                fi
+                ;;
+            *)
+                game_data_host="$bind_host"
+                ;;
+        esac
     fi
-
     tmp_env="${out_file}.tmp.$$"
     (
         umask 077
         {
             printf '# 由 skynet_infra 自动生成的下游游戏接入环境变量（0600，严禁入仓）\n'
-            [ -z "$area_id" ] || printf 'AREA_ID=%s\n' "$area_id"
-            [ -z "$game_data_host" ] || printf 'MONGO_HOST=%s\n' "$game_data_host"
+            printf 'APP_NAME=%s\n' "$app_name"
+            printf 'AREA_ID=%s\n' "$area_id"
+            if [ -n "$game_data_host" ]; then
+                printf 'MONGO_HOST=%s\n' "$game_data_host"
+            else
+                printf '# MONGO_HOST=\n'
+            fi
             printf 'MONGO_PORT=%s\n' "$mongo_port"
-            [ -z "$mongo_user" ] || printf 'MONGO_USERNAME=%s\n' "$mongo_user"
-            printf 'MONGO_PASSWORD=%s\n' "$mongo_pw"
-            [ -z "$game_data_host" ] || printf 'REDIS_HOST=%s\n' "$game_data_host"
+            printf 'MONGO_USERNAME=%s\n' "$account"
+            printf 'MONGO_PASSWORD=%s\n' "$mongo_user_pw"
+            if [ -n "$game_data_host" ]; then
+                printf 'REDIS_HOST=%s\n' "$game_data_host"
+            else
+                printf '# REDIS_HOST=\n'
+            fi
             printf 'REDIS_PORT=%s\n' "$redis_port"
-            [ -z "$redis_user" ] || printf 'REDIS_USERNAME=%s\n' "$redis_user"
-            printf 'REDIS_PASSWORD=%s\n' "$redis_pw"
-            printf 'GATE_WS_BIND_HOST=%s\n' "$gate_bind_host"
+            printf 'REDIS_USERNAME=%s\n' "$account"
+            printf 'REDIS_PASSWORD=%s\n' "$redis_user_pw"
         } > "$tmp_env"
         chmod 0600 "$tmp_env"
     )
@@ -1096,27 +1121,30 @@ grant_app_area() {
         chmod 0700 "$grants_root"
     fi
 
-    mongo_user_pw=""
-    redis_user_pw=""
-    if [ -f "$grant_file" ]; then
-        mongo_user_pw=$(read_env_value "$grant_file" "MONGO_PASSWORD")
-        redis_user_pw=$(read_env_value "$grant_file" "REDIS_PASSWORD")
-    fi
-    if [ -n "$mongo_user_pw" ]; then
-        printf '  [KEEP] 保留已有大区 MongoDB 密码: %s\n' "$grant_file"
+    pending="$grant_file.pending"
+    check_regular_or_missing "$pending" "$pending"
+    source_file="$grant_file"
+    if [ ! -f "$grant_file" ] && [ -f "$pending" ]; then source_file=$pending; fi
+
+    # 先原子保留本次签发的随机密码。中途失败可用同一文件重试，不轮换已部署账号。
+    if [ -f "$source_file" ]; then
+        mongo_user_pw=$(read_env_value "$source_file" MONGO_PASSWORD)
+        redis_user_pw=$(read_env_value "$source_file" REDIS_PASSWORD)
+        if [ -z "$mongo_user_pw" ] || [ -z "$redis_user_pw" ] ||
+            [ "$(read_env_value "$source_file" MONGO_USERNAME)" != "$account" ] ||
+            [ "$(read_env_value "$source_file" REDIS_USERNAME)" != "$account" ] ||
+            [ "$(read_env_value "$source_file" AREA_ID)" != "$area_id" ]; then
+            printf '错误: 大区凭证缺失或归属不符，请恢复原文件 %s\n' "$source_file" >&2
+            exit 1
+        fi
     else
         mongo_user_pw=$(gen_hex_secret)
-        printf '  [GEN]  已生成大区独立 MongoDB 密码\n'
-    fi
-    if [ -n "$redis_user_pw" ]; then
-        printf '  [KEEP] 保留已有大区 Redis 密码: %s\n' "$grant_file"
-    else
         redis_user_pw=$(gen_hex_secret)
-        printf '  [GEN]  已生成大区独立 Redis 密码\n'
     fi
+    write_grant_env "$pending"
 
-    # 1. MongoDB: 在 admin 库创建/同步最小权限账号（仅 dbOwner on <APP_NAME>_<AREA_ID>）
-    docker exec -e GRANT_USER="$account" -e GRANT_PASS="$mongo_user_pw" -e GRANT_DB="$db_name" \
+    # MongoDB 只授予本库读写和建索引、清库所需权限，不授予用户管理权。
+    GRANT_PASS="$mongo_user_pw" docker exec -e GRANT_USER="$account" -e GRANT_PASS -e GRANT_DB="$db_name" \
         "$mongo_c" mongosh --quiet --eval '
         const fs = require("fs");
         const rootPw = fs.readFileSync("/run/secrets/mongo.password", "utf8").replace(/[\r\n]+$/, "");
@@ -1128,9 +1156,12 @@ grant_app_area() {
         const user = process.env.GRANT_USER;
         const pwd = process.env.GRANT_PASS;
         const targetDb = process.env.GRANT_DB;
-        const roles = [{ role: "dbOwner", db: targetDb }];
+        const roles = ["readWrite", "dbAdmin"].map(role => ({role, db: targetDb}));
         if (admin.getUser(user)) {
-            admin.updateUser(user, { pwd, roles });
+            // 验证原密码后才能同步权限，丢失 grant 时禁止静默重置密码。
+            const verify = new Mongo().getDB("admin").auth(user, pwd);
+            if (!(verify === 1 || verify.ok === 1)) throw new Error("restore original grant");
+            admin.updateUser(user, { roles });
         } else {
             admin.createUser({ user, pwd, roles });
         }
@@ -1145,24 +1176,58 @@ grant_app_area() {
     ' >/dev/null
 
     # 2. Redis 7.2: 创建/同步仅限 <APP_NAME>_<AREA_ID>:* 前缀的持久化 ACL 账号
-    docker exec -e GRANT_USER="$account" -e GRANT_PASS="$redis_user_pw" -e GRANT_PREFIX="${db_name}:*" \
+    GRANT_PASS="$redis_user_pw" docker exec -e GRANT_USER="$account" -e GRANT_PASS -e GRANT_PREFIX="${db_name}:*" \
         "$redis_c" sh -ec '
         REDISCLI_AUTH=$(tr -d "\r\n" < /run/secrets/redis.password)
         export REDISCLI_AUTH
-        redis-cli ACL SETUSER "$GRANT_USER" reset on ">${GRANT_PASS}" "~${GRANT_PREFIX}" \
-            +@all -@dangerous +eval +evalsha "+script|load" "+script|exists" +scan +unlink +ping +info >/dev/null
-        redis-cli ACL SAVE >/dev/null
-        REDISCLI_AUTH="$GRANT_PASS" redis-cli --user "$GRANT_USER" ping | grep -qx PONG
+        users=$(redis-cli -e ACL USERS)
+        if printf "%s\n" "$users" | grep -Fxq "$GRANT_USER"; then
+            REDISCLI_AUTH="$GRANT_PASS" redis-cli -e --user "$GRANT_USER" ping | grep -qx PONG
+        fi
+        redis-cli -e ACL SETUSER "$GRANT_USER" reset on ">${GRANT_PASS}" "~${GRANT_PREFIX}" \
+            +@string +@hash +@set +@sortedset -@dangerous +ping +select +eval \
+            +del +exists +expire +pexpire +ttl +pttl +scan +unlink >/dev/null
+        redis-cli -e ACL SAVE >/dev/null
+        REDISCLI_AUTH="$GRANT_PASS" redis-cli -e --user "$GRANT_USER" ping | grep -qx PONG
     '
 
-    write_grant_env "$grant_file" "$area_id" "$account" "$mongo_user_pw" "$account" "$redis_user_pw"
-
+    mv -f "$pending" "$grant_file"
     printf '已为项目 %s 大区 %s 签发独立最小权限数据库/Redis 账号（隔离边界=%s）：\n' "$app_name" "$area_id" "$db_name"
     printf '  接入变量文件:   %s（0600）\n' "$grant_file"
-    printf '  MongoDB 账号:   %s (authdb=admin, 仅 dbOwner on %s)\n' "$account" "$db_name"
+    printf '  MongoDB 账号:   %s (authdb=admin, readWrite + dbAdmin on %s)\n' "$account" "$db_name"
     printf '  Redis ACL 账号: %s (仅限前缀 %s:*，禁 FLUSHALL 等危险命令)\n' "$account" "$db_name"
+    if [ -n "${GRANT_HOST_WARN:-}" ]; then
+        printf '  [WARN] %s\n' "$GRANT_HOST_WARN"
+    fi
     printf '下一步（在该大区独立的本地游戏仓库目录中执行）：\n'
     printf '  make -C server dev-init INFRA_ENV=%s\n' "$grant_file"
+}
+
+# 单机开发只需项目名和区号，避免手工复制其他大区的 IP。
+local_gate() {
+    if [ "$#" -ne 3 ] || ! printf '%s/%s\n' "$2" "$3" | grep -Eq '^[a-z][a-z0-9_]{0,31}/[1-9][0-9]*$'; then
+        echo '用法: dev ingress local-add|local-remove <APP_NAME> <AREA_ID>' >&2
+        exit 1
+    fi
+    proj="dev-$(printf '%s' "$2" | tr '_' '-')-$3"
+    net="${proj}_default"
+    proxy=$(docker ps -q --filter label=com.docker.compose.project=skynet-infra-dev-ingress --filter label=com.docker.compose.service=apisix)
+    gate=$(docker ps -q --filter "label=com.docker.compose.project=$proj" --filter label=com.docker.compose.service=gate --filter "label=skynet.node=$2-$3-gate")
+    if [ -z "$proxy" ] || [ -z "$gate" ]; then
+        echo "请先启动本机 APISIX 和 $proj 的 gate" >&2
+        exit 1
+    fi
+    network_ip="{{with index .NetworkSettings.Networks \"$net\"}}{{.IPAddress}}{{end}}"
+    ip=$(docker inspect -f "$network_ip" "$gate")
+    [ -n "$ip" ] || { echo "Gate 不在 $net 内" >&2; exit 1; }
+    attached=$(docker inspect -f "$network_ip" "$proxy")
+    if [ "$1" = local-add ]; then
+        [ -n "$attached" ] || docker network connect "$net" "$proxy"
+        ingress_ctl gate-add "$2" "$3" gate "$ip:19100"
+    else
+        ingress_ctl gate-remove "$2" "$3" gate "$ip:19100"
+        [ -z "$attached" ] || docker network disconnect "$net" "$proxy"
+    fi
 }
 
 dev_ingress_cmd() {
@@ -1171,11 +1236,14 @@ dev_ingress_cmd() {
         exit 1
     fi
     if [ $# -lt 1 ]; then
-        printf '用法: sh run.sh [--project-dir <状态目录>] dev ingress <gate-add|gate-move|gate-remove|apply|status|render ...>\n' >&2
+        printf '用法: sh run.sh [--project-dir <状态目录>] dev ingress <local-add|local-remove|gate-add|gate-move|gate-remove|apply|status|render ...>\n' >&2
         exit 1
     fi
     check_group_ownership ingress
-    ingress_ctl "$@"
+    case "$1" in
+        local-add|local-remove) local_gate "$@" ;;
+        *) ingress_ctl "$@" ;;
+    esac
 }
 
 check_all() {
@@ -1284,15 +1352,13 @@ print_downstream_hints() {
     fi
     if is_group_selected data; then
         printf '\n下游游戏仓接入参考（建议每个物理大区对应 1 个独立本地游戏仓库目录）：\n'
-        printf '  方式 1（推荐，按项目/大区隔离最小权限 MongoDB + Redis ACL 账号）：\n'
-        printf '    1) 在本仓签发大区账号: sh run.sh %sdev grant <APP_NAME> <AREA_ID>\n' "$proj_flag"
-        printf '    2) 在对应游戏仓库执行: make -C server dev-init INFRA_ENV=%s/grants/<APP_NAME>_<AREA_ID>.env\n' "$PROJECT_DIR"
-        printf '  方式 2（极简单人本地，复用公共 root/default 凭证）：\n'
-        printf '    make -C server dev-init INFRA_ENV=%s/grants/root.env\n' "$PROJECT_DIR"
+        printf '  1) 在本仓签发大区账号: sh run.sh %sdev grant <APP_NAME> <AREA_ID>\n' "$proj_flag"
+        printf '  2) 在对应游戏仓库执行: make -C server dev-init INFRA_ENV=%s/grants/<APP_NAME>_<AREA_ID>.env\n' "$PROJECT_DIR"
     fi
     if is_group_selected ingress; then
         printf '\n公共接入层（APISIX 内网 HTTP/WS 9080）快捷管理：\n'
-        printf '  登记/移除游戏大区 Gate: sh run.sh %sdev ingress gate-add <APP_NAME> <AREA_ID> gate <私网ip:port>\n' "$proj_flag"
+        printf '  登记私网 Gate: sh run.sh %sdev ingress gate-add <APP_NAME> <AREA_ID> gate <私网ip:port>\n' "$proj_flag"
+        printf '  单机联调: sh run.sh %sdev ingress local-add <APP_NAME> <AREA_ID>（下线前用 local-remove）\n' "$proj_flag"
     fi
     if is_group_selected monitor; then
         mon_local="$PROJECT_DIR/envs/monitor.local.env"
@@ -1394,18 +1460,9 @@ finalize_ingress_up() {
 up_all() {
     check_all
     if is_group_selected data; then
-        data_local="$PROJECT_DIR/envs/data.local.env"
         sh "$INFRA_ROOT/run.sh" --project-dir "$PROJECT_DIR" data up "$@"
         wait_project_healthy "$(group_project_name data)" 90 mongo redis
         verify_data_connectivity
-        grants_root="$PROJECT_DIR/grants"
-        if [ ! -d "$grants_root" ]; then
-            (umask 077 && mkdir -p "$grants_root")
-            chmod 0700 "$grants_root"
-        fi
-        root_mpw=$(read_env_value "$data_local" "MONGO_PASSWORD")
-        root_rpw=$(read_env_value "$data_local" "REDIS_PASSWORD")
-        write_grant_env "$grants_root/root.env" "" "root" "$root_mpw" "" "$root_rpw"
     fi
     if is_group_selected ingress; then
         prepare_ingress_home
@@ -1495,7 +1552,9 @@ case "$cmd" in
     check) check_all ;;
     up) up_all "$@" ;;
     status) status_all ;;
-    grant) grant_app_area "$@" ;;
+    grant)
+        if [ "${_SKYNET_INFRA_INIT_LOCKED:-0}" != 1 ]; then dev_locked grant "$@"; fi
+        grant_app_area "$@" ;;
     ingress) dev_ingress_cmd "$@" ;;
     stop) stop_group "$@" ;;
     *)

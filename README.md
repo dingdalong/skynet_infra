@@ -43,8 +43,6 @@
 
 ## 二、开发环境按需选组与初始化
 
-在固定状态目录（或本仓库目录）初始化并按需选择公共组：
-
 | 已有环境 | `dev init --groups`（或 `dev.local.env` 中 `INFRA_GROUPS`） | 说明 |
 | --- | --- | --- |
 | 空机器全套共享开发 | `data,ingress,monitor` | 启动全部三组公共设施 |
@@ -52,46 +50,65 @@
 | 已有 MongoDB / Redis | `ingress,monitor` | 游戏直接连接已有数据服务 |
 | 已有数据与监控 | `ingress` | 仅补 APISIX 公共接入 |
 
+### 给两个游戏、三个大区接入同一套开发设施
+
+大区由 `APP_NAME` 和 `AREA_ID` 共同确定。同一个游戏的两个区检出同一项目的相同提交，各自有完整的工作目录和本地配置。不要复制已初始化的目录或在同一目录改区号。不同游戏可以复用区号。
+
+| 本地游戏仓 | 项目标识 | 大区 | MongoDB 库 / Redis 键前缀 | Compose 项目 |
+| --- | --- | --- | --- | --- |
+| `aurora_1` | `aurora` | 1 | `aurora_1` / `aurora_1:*` | `dev-aurora-1` |
+| `aurora_2` | `aurora` | 2 | `aurora_2` / `aurora_2:*` | `dev-aurora-2` |
+| `tide_1` | `tide` | 1 | `tide_1` / `tide_1:*` | `dev-tide-1` |
+
+**公共机管理员**负责状态目录、数据管理员密码、路由和 Grafana。以下示例从本仓根目录执行。状态目录用仓外绝对路径，后续命令始终使用同一目录。已运行公共组时沿用原状态目录，直接从签发开始。
+
 ```sh
-# 0. 初始化配置与随机数据库凭证（默认 --groups data；自动写入 0600 的 envs/data.local.env）
-sh run.sh --project-dir <状态目录> dev init --groups data,ingress,monitor
-
-# 1. 静态预检（严格只读）
-sh run.sh --project-dir <状态目录> dev check
-
-# 2. 启动并有界等待健康（data 自动实测认证并写出 grants/root.env；打印下游接入与监控入口）
-sh run.sh --project-dir <状态目录> dev up
-
-# 3. 按项目/大区签发最小权限 MongoDB + Redis ACL 账号（输出单份 0600 的 grants/<APP_NAME>_<AREA_ID>.env）
-sh run.sh --project-dir <状态目录> dev grant <APP_NAME> <AREA_ID>
-
-# 4. 启用 ingress 时：直接登记游戏大区 Gate（纯内网 9080，无需配置证书）
-sh run.sh --project-dir <状态目录> dev ingress gate-add <APP_NAME> <AREA_ID> gate <私网ip:port>
-
-# 5. 查看全部已管理组状态与接入层 status 核验
-sh run.sh --project-dir <状态目录> dev status
-
-# 6. 协调游戏依赖后按需显式停止单个组（不动其余组）
-sh run.sh --project-dir <状态目录> dev stop monitor
+export INFRA_PROJECT_DIR="$HOME/skynet-dev"
+sh run.sh dev init --groups data,ingress,monitor
+# 先核对 envs/*.local.env，尤其是下文的 Linux 监听地址与宿主机端口
+sh run.sh dev check && sh run.sh dev up
+sh run.sh dev status
+sh run.sh dev grant aurora 1
+sh run.sh dev grant aurora 2
+sh run.sh dev grant tide 1
 ```
 
-### 公共组件账号、环境变量传递与多项目多大区边界
+- **监听地址与连接地址解耦（`DATA_BIND_HOST` vs `DATA_ADVERTISE_HOST`）**：`dev grant` 按如下顺序确定写入 `grants/*.env` 的连接地址：① 显式配置了 `DATA_ADVERTISE_HOST` → 优先采用；② `DATA_BIND_HOST` 绑定具体私网/网桥 IP → 自动采用该 IP；③ macOS 单机绑定 `127.0.0.1` 或 `0.0.0.0` → 自动写入 `host.docker.internal`；④ Linux 绑定 `0.0.0.0`（推荐配合云安全组）但未配 `DATA_ADVERTISE_HOST` → 允许签发、不写入假地址，并提示补齐连接地址；⑤ Linux 绑定 `127.0.0.1` 且未配通告地址 → 提示普通网桥容器不可达并留空地址。若端口冲突，在同一文件改 `MONGO_PUBLISH_PORT` 和 `REDIS_PUBLISH_PORT`。
+- `dev init` 为新环境生成数据库密码与 Grafana 初始管理员密码。已有配置保留。Grafana 账号默认 `admin`，初始密码见 `envs/monitor.local.env`。已有卷改密码请在 Grafana 中执行并同步保管，重写配置不会改已创建的账号。
+- 只交付对应区的 `grants/<APP_NAME>_<AREA_ID>.env`，通过受控通道分发，权限 `0600`。不要共享状态目录、`data.local.env`、旧版 `root.env` 或 Grafana 管理员密码。新版不再生成 `root.env`。旧项目应先签发分区账号，停区后迁移连接配置并保留原游戏密钥。
+- `dev grant` 只在命令成功后发布文件。重复执行复用密码并同步本区权限，失败后保留 `.pending` 以便重试。丢失原凭证时先从备份恢复，禁止通过重签轮换线上密码。备份状态目录和数据卷时要配套保存。
+- 业务账号为 `app_<APP_NAME>_<AREA_ID>`。MongoDB 在 `admin` 认证，仅授本库 `readWrite` 和 `dbAdmin`。Redis 仅授权本区键读写，ACL 同步持久化到数据卷。开发清库依赖 `SCAN`，共享 Redis 仍可能列出其他区的键名，不能读取或修改其值。键名避免敏感信息。需要隐藏键名或隔离资源占用时使用独立实例。
 
-> **一区一仓约定**：多个游戏项目或同一项目的多个物理大区共享本基础设施时，**每个物理大区对应 1 个独立的游戏本地仓库目录**（不在同一本地仓库里反复切换 `AREA_ID`），确保 `dev.local.env`、`PORT_FIX`、凭证、`data/` 配表热载与 `hotfix` 完全隔离。
->
-> **全环境统一环境变量传递**：正式/测试环境由运维工具直接向进程注入环境变量（或写入 `0600` 的 `*.local.env`），本机开发由 `dev init`/`dev grant` 输出单份 `0600` 环境变量文件，全环境无 `secrets/` 文件目录；数据库组（`stacks/data.yaml`）经 Docker Compose `secrets: environment:` 挂载为容器内 `/run/secrets/*`（`docker inspect` 不暴露明文密码），Grafana 管理员密码经容器环境变量 `GF_SECURITY_ADMIN_PASSWORD` 注入。
->
-> **跨宿主机与 Linux 单机使用 `dev grant` 注意事项**：① Linux 单机请按顺序操作：`dev init` → 将 `envs/data.local.env` 的 `DATA_BIND_HOST` 设为游戏容器可达的宿主机私网或 Docker 网桥 IP（如 `172.17.0.1`；若保持 `127.0.0.1`，普通 Linux 网桥下的游戏容器无法访问宿主机回环端口；且 `DATA_BIND_HOST` 为 `127.0.0.1` 或 `0.0.0.0` 时，Linux `grants/*.env` 均不会写入 `MONGO_HOST`/`REDIS_HOST`）→ `dev up` 使端口绑定生效后再执行 `dev grant` → 下游执行 `dev-init`（已有 `dev.local.env` 时手工同步连接地址）；② 多机共享开发时 `grants/*.env` 会把公共机 `DATA_BIND_HOST` 写入 `GATE_WS_BIND_HOST`，在独立游戏开发机使用该文件初始化后须将 `GATE_WS_BIND_HOST` 改为游戏机自身监听地址（或 `127.0.0.1`）。
+**游戏开发者**在对应区的独立仓库中执行。下面以 2 区为例，`server/deploy/project.env` 应为 `APP_NAME=aurora`。跨机把路径替换为安全交付的本地文件。
 
-| 公共组件 | 账号与凭证归属 | 与下游游戏项目连接方式 |
-| --- | --- | --- |
-| **MongoDB 8.0** | 运维超级账号 `root`（`envs/data.local.env` 的 `MONGO_PASSWORD`）；业务按大区经 `dev grant <APP_NAME> <AREA_ID>` 签发独立最小权限账号 `app_<APP_NAME>_<AREA_ID>`（`authdb=admin`，仅限 `<APP_NAME>_<AREA_ID>` 库 `dbOwner`） | `dev grant` 生成单份 `<状态目录>/grants/<APP_NAME>_<AREA_ID>.env`（`0600`）；游戏仓执行 `make -C server dev-init INFRA_ENV=<该文件>` 一键回填 `dev.local.env` |
-| **Redis 7.2** | 运维账号 `default`（`envs/data.local.env` 的 `REDIS_PASSWORD`）；业务按大区经 `dev grant` 签发持久化 ACL 账号 `app_<APP_NAME>_<AREA_ID>`（`/data/users.acl`，仅限 `~<APP_NAME>_<AREA_ID>:*` 键前缀并禁 `FLUSHALL` 等危险命令） | 同上，由 `grants/<APP_NAME>_<AREA_ID>.env` 自动带入 `REDIS_USERNAME` 与独立 `REDIS_PASSWORD`（单人极简开发可直接传 `INFRA_ENV=<状态目录>/grants/root.env`） |
-| **游戏自身密钥** | `AUTH_SECRET` / `ADMIN_SECRET` 归属**每个游戏大区自身**（正式由外部 GM 平台下发并由运维注入环境变量），`skynet_infra` 绝不生成或保存 | 本机开发由游戏仓 `make -C server dev-init` 为每个大区仓库独立生成并写入 `0600` `dev.local.env`，跨区/跨项目 Admin 签名自动互拒 |
-| **APISIX 接入层** | 公网域名与 TLS/WSS 由运维 7 层 LB 终结；APISIX 仅在内网监听 `9080` 并由 `INGRESS_HOME` 仓外托管路由名单 | 开发环境统一经 `sh run.sh [--project-dir ...] dev ingress ...` 操作，通过精确路径 `/g/<APP_NAME>/area_<AREA_ID>/ws` 路由到对应大区 Gate |
-| **监控栈（Grafana）** | 管理员账号 `admin`，密码见 `GRAFANA_ADMIN_PASSWORD` | 业务容器无需任何主动配置，Alloy 自动按 `skynet.node=<APP_NAME>-<AREA_ID>-<NODE_NAME>` 提取 `app`/`area` 标签；Grafana 看板顶部通过 `$app`、`$area` 下拉隔离查看各项目与各大区的指标和日志 |
+```sh
+make -C server dev-init INFRA_ENV="$HOME/skynet-dev/grants/aurora_2.env"
+make -C server up
+make -C server port
+```
 
-> `dev init` 采用 fail-closed 状态机：已存在凭证时幂等保留；检测到历史 `skynet-infra-dev-data` 容器或卷但凭证缺失、Docker 不可用或存在空密码行时一律拒绝生成，避免破坏已有数据库认证。
+`AUTH_SECRET` 和 `ADMIN_SECRET` 由游戏仓独立生成。授权文件不指定 Gate 监听地址。跨机接入在首次启动前自行将游戏仓 `server/deploy/envs/dev.local.env` 的 `GATE_WS_BIND_HOST` 设为游戏机私网地址。单机默认仅回环，先直连 `ws://127.0.0.1:191NN/g/aurora/area_2/ws` 验证，端口以 `make -C server port` 为准。
+
+**接入和运维**由公共机管理员在本仓执行。单机联调在游戏就绪后执行 `sh run.sh dev ingress local-add aurora 2`，查看 `sh run.sh dev ingress status`，通过 `ws://127.0.0.1:9080/g/aurora/area_2/ws` 验证。下线前先 `sh run.sh dev ingress local-remove aurora 2`，再在目标仓 `make -C server down`。跨机使用 [私网 Gate 登记流程](docs/ingress.md)。
+
+Grafana 游戏总览可使用 `/d/skynet-game-overview?var-app=aurora&var-area=2`。用 `up{job="skynet",app="aurora",area="2"}` 核对三个节点均为 1，用 `{app="aurora",area="2"}` 核对 Loki 日志。标签用于筛选，数据源仍然共享，详见 [监控访问边界](docs/monitoring.md)。
+
+### 公共组件凭证归属与全环境传递模型
+
+> 全环境统一通过环境变量 + Compose `secrets: environment:` 传递凭证（无 `secrets/` 文件目录，`docker inspect` 不暴露数据库密码）；`grants/*.env` 仅作为开发环境的便捷交付方式，正式环境不依赖它，全部由运维发布平台直接注入进程环境变量。
+
+| 凭证 | 归属 | 开发环境 | 正式环境 |
+| --- | --- | --- | --- |
+| **MongoDB 管理员（`root`）** | `skynet_infra` 运维 | `dev init` 生成（留存在状态目录 `envs/data.local.env`） | 云数据库 / 运维管理 |
+| **Redis 管理员（`default`）** | `skynet_infra` 运维 | `dev init` 生成（留存在状态目录 `envs/data.local.env`） | 云数据库 / 运维管理 |
+| **MongoDB / Redis 业务账号** | 项目 + 大区 | `dev grant <APP_NAME> <AREA_ID>` 签发（单份 `0600` 文件） | 运维发布平台注入环境变量 |
+| **`AUTH_SECRET`** | 游戏大区自身 | 游戏仓 `make -C server dev-init` 独立生成 | 运维发布平台注入环境变量 |
+| **`ADMIN_SECRET`** | 游戏大区自身 | 游戏仓 `make -C server dev-init` 独立生成 | 运维发布平台注入环境变量 |
+| **Grafana 管理员（`admin`）** | `skynet_infra` 运维 | `dev init` 生成（留存在状态目录 `envs/monitor.local.env`） | 运维发布平台注入环境变量 |
+
+> **7 层 LB 与接入约定**：公网域名与 TLS/WSS 由运维 7 层 LB 终结并转发至内网 APISIX `9080`（默认绑定 `0.0.0.0` 交云安全组仅放行 LB），建议运维将 7 层 LB 长连接空闲超时设为 **≥ 90～120 秒**（配合客户端 `PingReq` 心跳间隔 **≤ 25 秒**，详见 [docs/ingress.md](docs/ingress.md)）。
+
+> 数据组已有凭证时重复初始化会保留原值。检测到历史 `skynet-infra-dev-data` 容器或卷但凭证缺失、Docker 不可用或存在空密码行时一律拒绝生成，避免破坏已有数据库认证。
 >
 > **停服顺序纪律**：停公共数据组优先使用 `sh run.sh dev stop data`（保留容器与数据卷，**不自动拦截运行中的游戏容器**），**切勿在依赖它的游戏节点未停止前停止数据组**——游戏 `game`/`center` 容器设置了 `stop_grace_period: 8760h` 存盘保档机制，MongoDB 不可达时会一直等待存盘排空而不强杀。
 
@@ -138,7 +155,9 @@ make export-data
 make export-ingress
 make export-monitoring
 
-# 跨仓端到端联调（对接 skynet_game 仓库与三节点镜像）
+# 跨仓端到端联调。先在没有 skynet-infra-dev-* 容器和卷的测试机上执行。
+# 默认允许缺失时构建底座，OFFLINE=1 需提前导入对应版本 runtime 等镜像。
+make -C /path/to/skynet_game/server IMAGE_TAG=infra-e2e build
 SKYNET_GAME_DIR=/path/to/skynet_game \
   GATE_IMAGE=skynet-game-gate:infra-e2e \
   GAME_IMAGE=skynet-game-game:infra-e2e \

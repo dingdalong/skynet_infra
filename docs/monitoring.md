@@ -2,6 +2,12 @@
 
 本手册说明 `skynet_infra` 托管的三层可观测性栈架构、开发与正式部署方式、游戏/底座运行期暴露契约、日志分级保留策略及不同宿主机平台的差异。
 
+## 共享监控的访问边界
+
+一个大区的日常入口使用 `/d/skynet-game-overview?var-app=aurora&var-area=2`，同时选择项目和大区。跨游戏看板导航保留变量，主机资源与全局告警管理仍属于公共运维。设置静默时同时限定 `app`、`area` 和目标节点，避免同区号的另一个游戏被静默。
+
+Alloy 按标签分流，Grafana 变量仅过滤显示。能查询共享数据源的用户可以切换范围。仅向受信任的跨区运维开放共享 Grafana、Prometheus、Loki 和 Docker 访问权限。要求不同团队互不可见时，应使用独立数据源并在服务端限制访问，不能只分配不同看板链接。
+
 ## 一、三层观测视图与文件布局
 
 | 层次 | 关注内容 | 规则与看板（均位于 [monitoring/](../monitoring/)） |
@@ -17,7 +23,7 @@
 监控栈拆分为两份独立 Compose 积木，均经 [run.sh](../run.sh) 统一导出 `INFRA_ROOT` 并自动加载 [monitoring/images.env](../monitoring/images.env)：
 
 - **中心端（[stacks/monitor-center.yaml](../stacks/monitor-center.yaml)）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。
-  - 日常运维统一访问 Grafana 一个 Web 入口（默认首页 `/d/skynet-overview`，顶部导航串联全部 `skynet` 标签看板、告警规则/静默管理与 Loki 日志流；Loki 为纯 HTTP API，探活使用 `/ready`）。
+  - 日常运维统一访问 Grafana 一个 Web 入口（默认首页 `/d/skynet-overview`，顶部导航串联全部 `skynet` 标签看板、全局告警规则和静默管理，日志在看板内查看；Loki 为纯 HTTP API，探活使用 `/ready`）。
   - Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收各宿主机 Alloy 推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载请发 `SIGHUP`），并设时间与体积双上限防写满磁盘。
   - **开发环境（[envs/monitor.env](../envs/monitor.env)）**：合并启动中心端与本机 Alloy，单机允许默认 `CENTER_BIND_HOST=127.0.0.1` 与仓内默认 `monitoring/alertmanager/alertmanager.yml`（`receiver: "null"`）。
   - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：端口默认绑定 `0.0.0.0`（访问控制交云安全组白名单，可按需通过 `CENTER_BIND_HOST` 覆写），强制配置 `GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序目录时外部告警配置不受影响）。
@@ -39,7 +45,7 @@
 - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`（`apisix` 为 `/apisix/prometheus/metrics`）；
 - `skynet.node`（可选）：节点名（游戏统一为 `<APP_NAME>-<AREA_ID>-<NODE_NAME>`）。
 
-Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签，并自动从 `<APP_NAME>-<AREA_ID>-<NODE_NAME>` 格式的 `skynet.node` 中解析出低基数 `app` 与 `area` 标签（同步作用于 Prometheus 指标、告警路由与 Loki 日志流）；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。在 Grafana 的「监控总览」「游戏总览」「Skynet 节点」看板顶部均可通过 `$app`、`$area` 下拉筛选单项目/单大区指标（其中「游戏总览」同步按 `$app`/`$area` 过滤告警计数与 Loki 日志，「监控总览」的告警列表展示全局触发中告警）；正式环境 Alertmanager 亦可通过 `matchers: [app="<APP_NAME>"]` 将告警路由至对应项目组群。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
+Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签，并自动从 `<APP_NAME>-<AREA_ID>-<NODE_NAME>` 格式的 `skynet.node` 中解析出低基数 `app` 与 `area` 标签（同步作用于 Prometheus 指标、告警路由与 Loki 日志流）；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。在 Grafana 的「监控总览」「游戏总览」「Skynet 节点」看板顶部均可通过 `$app`、`$area` 下拉筛选单项目/单大区指标（其中「游戏总览」同步按 `$app`/`$area` 过滤告警计数与 Loki 日志，「监控总览」的告警计数和列表也遵循所选项目与大区，选择全部时可见公共告警）；正式环境 Alertmanager 亦可通过 `matchers: [app="<APP_NAME>"]` 将告警路由至对应项目组群。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
 
 ### 2. 日志流与分级保留（7 天 / 90 天）
 

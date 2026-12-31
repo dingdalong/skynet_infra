@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.3
+
+- **取消 `grants/root.env` 与统一最小权限签发**：开发环境不再自动导出 `grants/root.env`，公共管理员密码与随机生成的 Grafana 初始管理员密码统一留在状态目录；`dev grant` 改为加锁 + `.pending` 两阶段发布、对已有账号先验原密码再同步权限，MongoDB 收紧至 `readWrite` + `dbAdmin`、Redis ACL 收紧至白名单命令集，且 `docker exec` 不再通过命令行传密码。
+- **区分数据库监听地址与通告连接地址**：新增可选 `DATA_ADVERTISE_HOST`，支持 Linux 共享机保持 `DATA_BIND_HOST=0.0.0.0`（交云安全组）同时为 `dev grant` 指定可达私网连接地址；未配置通告地址时允许签发但留空连接地址并明确告警，不再静默写入不可达地址。
+- **单机 APISIX 快捷入口与监控隔离增强**：新增 `dev ingress local-add` / `local-remove`；3 份游戏相关 Grafana 看板开启 `includeVars: true` 保留 `$app`/`$area` 变量并使总览告警面板按项目/大区筛选；日常 `make check` 可与已运行的开发组共存，`tests/shared_dev_e2e_test.sh` 新增跨区数据库读写拒绝、3×3 Admin 签名组合与真实 Grafana/Prometheus/Loki 查询验收。
+
 ## v0.3.2
 
 - **监控标签与告警规则修复**：修复 `monitoring/alloy/config.alloy` 4 处 `skynet.node` 正则（`+` → `*`），使长度为 1 的合法 `APP_NAME` 正常提取 `app` / `area` 标签并在 `monitoring/check.sh` 补充回归校验；修复 `monitoring/prometheus/rules/game.yml` 中 `PlayerRequestSlow` 聚合维度，保留 `app`、`area`、`host` 标签以支持按项目与大区告警分流，并同步更新 `monitoring/prometheus/tests/game.test.yml`。

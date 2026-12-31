@@ -63,19 +63,14 @@ sh run.sh --project-dir <状态目录> dev ingress gate-add <APP_NAME> <AREA_ID>
 sh run.sh --project-dir <状态目录> dev ingress status
 ```
 
-`apisix-ctl.sh gate-add` 仅接受接入机可达的私网字面 IPv4（拒绝 `127.0.0.1`、`0.0.0.0` 与主机名）。macOS 单机开发且游戏 `gate` 绑定 `127.0.0.1` 时，**日常开发优先直接连 `ws://127.0.0.1:191NN/g/<APP_NAME>/area_<AREA_ID>/ws`**；确需在 macOS 本地联调 APISIX 时，可将 APISIX 容器接入对应游戏大区网络并登记 Gate 容器内网 IP：
+`apisix-ctl.sh gate-add` 仅接受接入机可达的私网字面 IPv4（拒绝 `127.0.0.1`、`0.0.0.0` 与主机名）。单机开发可直接连 Gate 回环端口。需要验证 APISIX 时，使用以下命令自动按 Compose 项目和 `skynet.node` 标签定位运行中的默认 Gate，连接该区网络并登记容器内网地址。该方式仅适用于同一个 Docker 引擎的开发环境。
 
 ```sh
-docker network connect dev-<APP_SLUG>-<AREA_ID>_default skynet-infra-dev-ingress-apisix-1
-GATE_IP=$(docker inspect -f '{{with index .NetworkSettings.Networks "dev-<APP_SLUG>-<AREA_ID>_default"}}{{.IPAddress}}{{end}}' dev-<APP_SLUG>-<AREA_ID>-gate-1)
-sh run.sh --project-dir <状态目录> dev ingress gate-add <APP_NAME> <AREA_ID> gate "${GATE_IP}:19100"
+# 先在目标游戏仓启动三节点，再回到 infra 仓
+sh run.sh --project-dir <状态目录> dev ingress local-add aurora 2
+sh run.sh --project-dir <状态目录> dev ingress status
+# 下线或清库前，先摘路由并断开 APISIX 与本区网络，再在游戏仓执行 down 或 reset-db
+sh run.sh --project-dir <状态目录> dev ingress local-remove aurora 2
 ```
 
-下线游戏大区前**必须先移除路由并断开临时网络**，再在游戏仓执行 `make -C server down`（否则 `down` 移除大区默认网络时会提示 `Resource is still in use`）：
-
-```sh
-sh run.sh --project-dir <状态目录> dev ingress gate-remove <APP_NAME> <AREA_ID> gate "${GATE_IP}:19100"
-docker network disconnect dev-<APP_SLUG>-<AREA_ID>_default skynet-infra-dev-ingress-apisix-1
-```
-
-> **开发期 IP 变化说明**：持续开发仅修改业务代码（`server/app/`）或配表（`data/`）并原地 `make -C server up` 时，`gate` 镜像未变且容器不重建、IP 不变，APISIX 路由无需改动；若因修改协议/配置重建 `gate`，或执行整区 `dev stop` / `reset-db` 再 `up`，Docker bridge 可能重分配 `gate` 容器 IP 导致 APISIX 返回 `502`，查新 IP 补执行一次 `dev ingress gate-move` 即可恢复（Linux 共享机与正式服绑定宿主机固定私网 IP + `PORT_FIX`，无此问题）。
+游戏重新启动后再次执行 `local-add`。同一地址可重复登记。若 Gate 已重建且 IP 改变，先用 `status` 确认原地址，再用 `gate-move` 核对并迁移，`local-add` 不会覆盖已登记的其他地址。若 APISIX 本身重建，须对各区重新执行 `local-add` 恢复网络连接。跨机环境使用稳定私网地址和宿主机端口。

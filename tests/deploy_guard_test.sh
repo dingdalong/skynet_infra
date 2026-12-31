@@ -25,14 +25,37 @@ assert_fail() {
     fi
 }
 
-assert_no_containers() {
-    proj=$1
-    found=$(docker ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.ID}}')
-    if [ -n "$found" ]; then
-        printf '断言失败：拦截失败场景下不应创建任何容器 project=%s ids=%s\n' "$proj" "$found" >&2
+# 日常门禁只渲染真实 Compose 配置，不读写主机同名项目。归属冲突在第 7 节显式模拟。
+REAL_DOCKER=$(command -v docker)
+export REAL_DOCKER
+OWN_MOCK_BIN="$TMP_ROOT/own_mock_bin"
+OWN_TRACE="$TMP_ROOT/own_compose_trace"
+mkdir -p "$OWN_MOCK_BIN"
+export OWN_TRACE
+cat > "$OWN_MOCK_BIN/docker" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "ps" ]; then
+    if [ "${MOCK_OWN_DOCKER_FAIL:-0}" = "1" ]; then
+        echo "Cannot connect to Docker daemon" >&2
         exit 1
     fi
-}
+    if [ -n "${MOCK_OWN_WD:-}" ]; then
+        printf '%s\n' "$MOCK_OWN_WD"
+    fi
+    exit 0
+fi
+if [ "${1:-}" = "compose" ]; then
+    case "$*" in
+        *" config"*) exec "$REAL_DOCKER" "$@" ;;
+    esac
+    printf 'COMPOSE_CALLED:%s\n' "$*" >> "$OWN_TRACE"
+    exit 0
+fi
+exec "$REAL_DOCKER" "$@"
+EOF
+chmod +x "$OWN_MOCK_BIN/docker"
+
+export PATH="$OWN_MOCK_BIN:$PATH"
 
 RO_PROG="$TMP_ROOT/skynet_infra-v0.3.0"
 RW_PROG="$TMP_ROOT/rw_infra_prog"
@@ -64,7 +87,7 @@ INGRESS_LIVE_DIR=$TMP_ROOT/ingress-live
 EOF
     assert_fail "prod-apisix 应拒绝非法绑定 $bad_ip" sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-apisix-99 check
     assert_fail "prod-apisix up 应拒绝非法绑定 $bad_ip" sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-apisix-99 up --pull never
-    assert_no_containers "skynet-infra-ingress-apisix_guard_99"
+    test ! -s "$OWN_TRACE"
 
     cat > "$STATE_DIR/envs/data.local.env" <<EOF
 DATA_BIND_HOST=$bad_ip
@@ -261,8 +284,6 @@ printf '%s\n' "$mon_dev_rendered" | grep -Fq "source: $RO_PROG/monitoring/alertm
 # 6. dev init fail-closed 状态机验收（单文件 data.local.env 0600，零 secrets/ 目录）
 INIT_MOCK_BIN="$TMP_ROOT/init_mock_bin"
 mkdir -p "$INIT_MOCK_BIN"
-REAL_DOCKER=$(command -v docker)
-export REAL_DOCKER
 cat > "$INIT_MOCK_BIN/docker" <<'EOF'
 #!/bin/sh
 if [ "${MOCK_DOCKER_FAIL:-0}" = "1" ]; then
@@ -369,6 +390,16 @@ PATH="$INIT_MOCK_BIN:$PATH" sh "$RW_PROG/run.sh" --project-dir "$EXT_NO_DATA" de
 grep -qx "INGRESS_HOME=$EXT_NO_DATA/ingress" "$EXT_NO_DATA/envs/ingress.local.env"
 PATH="$INIT_MOCK_BIN:$PATH" sh "$RW_PROG/run.sh" --project-dir "$EXT_NO_DATA" dev check >/dev/null
 
+# 监控初始密码按环境独立生成，重复 init 不能轮换。
+for name in mon1 mon2; do
+    PATH="$INIT_MOCK_BIN:$PATH" sh "$RW_PROG/run.sh" --project-dir "$TMP_ROOT/$name" dev init --groups monitor >/dev/null
+    grep -Eq '^GRAFANA_ADMIN_PASSWORD=[0-9a-f]{64}$' "$TMP_ROOT/$name/envs/monitor.local.env"
+done
+! cmp -s "$TMP_ROOT/mon1/envs/monitor.local.env" "$TMP_ROOT/mon2/envs/monitor.local.env" || exit 1
+cp "$TMP_ROOT/mon1/envs/monitor.local.env" "$TMP_ROOT/original"
+PATH="$INIT_MOCK_BIN:$PATH" sh "$RW_PROG/run.sh" --project-dir "$TMP_ROOT/mon1" dev init >/dev/null
+cmp "$TMP_ROOT/original" "$TMP_ROOT/mon1/envs/monitor.local.env"
+
 # dev grant / dev ingress 参数守卫
 assert_fail "dev grant 必须拒绝未启用 data 组的目录" \
     env PATH="$INIT_MOCK_BIN:$PATH" sh "$RW_PROG/run.sh" --project-dir "$EXT_NO_DATA" dev grant demo_rpg 1
@@ -394,49 +425,22 @@ grep -q '^MONGO_PASSWORD=[0-9a-f]\{64\}$' "$EXT_CONC/envs/data.local.env"
 grep -q '^REDIS_PASSWORD=[0-9a-f]\{64\}$' "$EXT_CONC/envs/data.local.env"
 
 # 7. 单清单入口归属校验与建容器预检
-OWN_MOCK_BIN="$TMP_ROOT/own_mock_bin"
-OWN_TRACE="$TMP_ROOT/own_compose_trace"
-mkdir -p "$OWN_MOCK_BIN"
-export OWN_TRACE
-cat > "$OWN_MOCK_BIN/docker" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = "ps" ]; then
-    if [ "${MOCK_OWN_DOCKER_FAIL:-0}" = "1" ]; then
-        echo "Cannot connect to Docker daemon" >&2
-        exit 1
-    fi
-    if [ -n "${MOCK_OWN_WD:-}" ]; then
-        printf '%s\n' "$MOCK_OWN_WD"
-    fi
-    exit 0
-fi
-if [ "${1:-}" = "compose" ]; then
-    case "$*" in
-        *" config"*) exec "$REAL_DOCKER" "$@" ;;
-    esac
-    printf 'COMPOSE_CALLED:%s\n' "$*" >> "$OWN_TRACE"
-    exit 0
-fi
-exec "$REAL_DOCKER" "$@"
-EOF
-chmod +x "$OWN_MOCK_BIN/docker"
-
 for sub in check up create run start stop down restart rm kill pause unpause exec; do
     : > "$OWN_TRACE"
     assert_fail "单清单 data $sub 遇其他状态目录归属必须拒绝" \
-        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="/other/state/dir" \
+        env MOCK_OWN_WD="/other/state/dir" \
         sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data "$sub"
     [ ! -s "$OWN_TRACE" ] || { printf '越权场景下 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
 
     assert_fail "单清单 data $sub 在 Docker 查询失败时必须 fail-closed 拒绝" \
-        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_DOCKER_FAIL=1 \
+        env MOCK_OWN_DOCKER_FAIL=1 \
         sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data "$sub"
     [ ! -s "$OWN_TRACE" ] || { printf 'Docker 查询失败时 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
 done
 
-PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_DOCKER_FAIL=1 \
+MOCK_OWN_DOCKER_FAIL=1 \
     sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data config >/dev/null
-PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="$DEV_STATE" \
+MOCK_OWN_WD="$DEV_STATE" \
     sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data check >/dev/null
 
 BAD_CREATE_STATE="$TMP_ROOT/bad_create_state"
@@ -449,7 +453,7 @@ EOF
 for sub in create run; do
     : > "$OWN_TRACE"
     assert_fail "单清单 data $sub 在非法端口绑定下必须被 check_single_env 拦截" \
-        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="$BAD_CREATE_STATE" \
+        env MOCK_OWN_WD="$BAD_CREATE_STATE" \
         sh "$RO_PROG/run.sh" --project-dir "$BAD_CREATE_STATE" data "$sub"
     [ ! -s "$OWN_TRACE" ] || { printf '非法配置下 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
 done
@@ -587,4 +591,87 @@ PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 IMAGE_PREFIX="harbor.internal/infra/" \
     make -C "$INFRA_ROOT" export-monitoring MONITORING_ARCHIVE="$EXP_OUT_DIR/pref_mon.tar.gz" >/dev/null
 [ "$(grep -c '^image=harbor\.internal/infra/' "$EXP_OUT_DIR/pref_mon.tar.gz.manifest.txt")" -eq 5 ]
 
-printf 'skynet_infra 6 清单命名/端口红线、环境变量密钥、0.0.0.0/100.64 绑定放行、私仓前缀、自定义 Docker 路径与 dev/prod init 状态机验收通过\n'
+# 13. dev grant 监听地址与通告地址（DATA_BIND_HOST / DATA_ADVERTISE_HOST）5 种组合验收
+GRANT_MOCK_BIN="$TMP_ROOT/grant_mock_bin"
+mkdir -p "$GRANT_MOCK_BIN"
+cat > "$GRANT_MOCK_BIN/docker" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "ps" ]; then
+    case "$*" in
+        *"working_dir"*) exit 0 ;;
+        *"service=mongo"*) echo "mock-mongo-1"; exit 0 ;;
+        *"service=redis"*) echo "mock-redis-1"; exit 0 ;;
+    esac
+    exit 0
+fi
+if [ "${1:-}" = "exec" ]; then
+    exit 0
+fi
+exec "$REAL_DOCKER" "$@"
+EOF
+cat > "$GRANT_MOCK_BIN/uname" <<'EOF'
+#!/bin/sh
+printf '%s\n' "${MOCK_UNAME:-Linux}"
+EOF
+chmod +x "$GRANT_MOCK_BIN/docker" "$GRANT_MOCK_BIN/uname"
+
+make_grant_state() {
+    dir=$1
+    bind=$2
+    adv=$3
+    mkdir -p "$dir/envs"
+    printf 'INFRA_GROUPS=data\n' > "$dir/dev.local.env"
+    {
+        printf 'DATA_BIND_HOST=%s\n' "$bind"
+        [ -z "$adv" ] || printf 'DATA_ADVERTISE_HOST=%s\n' "$adv"
+        printf 'MONGO_PUBLISH_PORT=27017\nREDIS_PUBLISH_PORT=6379\nMONGO_PASSWORD=pw\nREDIS_PASSWORD=pw\n'
+    } > "$dir/envs/data.local.env"
+    chmod 0600 "$dir/envs/data.local.env"
+}
+
+# 13a. Linux 0.0.0.0 + 显式 DATA_ADVERTISE_HOST -> 采用通告地址
+GS_ADV="$TMP_ROOT/gs_adv"
+make_grant_state "$GS_ADV" "0.0.0.0" "10.0.0.10"
+out_adv=$(PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Linux sh "$RO_PROG/run.sh" --project-dir "$GS_ADV" dev grant aurora 1)
+grep -qx 'MONGO_HOST=10.0.0.10' "$GS_ADV/grants/aurora_1.env"
+grep -qx 'REDIS_HOST=10.0.0.10' "$GS_ADV/grants/aurora_1.env"
+! printf '%s\n' "$out_adv" | grep -Fq '[WARN]'
+
+# 13b. Linux 绑定具体私网 IP -> 自动采用该 IP
+GS_PRIV="$TMP_ROOT/gs_priv"
+make_grant_state "$GS_PRIV" "10.0.0.20" ""
+PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Linux sh "$RO_PROG/run.sh" --project-dir "$GS_PRIV" dev grant aurora 1 >/dev/null
+grep -qx 'MONGO_HOST=10.0.0.20' "$GS_PRIV/grants/aurora_1.env"
+grep -qx 'REDIS_HOST=10.0.0.20' "$GS_PRIV/grants/aurora_1.env"
+
+# 13c. macOS 回环绑定 -> host.docker.internal
+GS_MAC="$TMP_ROOT/gs_mac"
+make_grant_state "$GS_MAC" "127.0.0.1" ""
+PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Darwin sh "$RO_PROG/run.sh" --project-dir "$GS_MAC" dev grant aurora 1 >/dev/null
+grep -qx 'MONGO_HOST=host.docker.internal' "$GS_MAC/grants/aurora_1.env"
+grep -qx 'REDIS_HOST=host.docker.internal' "$GS_MAC/grants/aurora_1.env"
+
+# 13d. Linux 0.0.0.0 且未配通告地址 -> 允许签发、不写假地址、输出提示
+GS_L0="$TMP_ROOT/gs_l0"
+make_grant_state "$GS_L0" "0.0.0.0" ""
+out_l0=$(PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Linux sh "$RO_PROG/run.sh" --project-dir "$GS_L0" dev grant aurora 1)
+! grep -q '^MONGO_HOST=' "$GS_L0/grants/aurora_1.env"
+! grep -q '^REDIS_HOST=' "$GS_L0/grants/aurora_1.env"
+printf '%s\n' "$out_l0" | grep -Fq '[WARN]'
+printf '%s\n' "$out_l0" | grep -Fq 'DATA_ADVERTISE_HOST'
+
+# 13e. Linux 127.0.0.1 且未配通告地址 -> 提示容器可达性问题、不写 127.0.0.1
+GS_L127="$TMP_ROOT/gs_l127"
+make_grant_state "$GS_L127" "127.0.0.1" ""
+out_l127=$(PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Linux sh "$RO_PROG/run.sh" --project-dir "$GS_L127" dev grant aurora 1)
+! grep -q '^MONGO_HOST=' "$GS_L127/grants/aurora_1.env"
+printf '%s\n' "$out_l127" | grep -Fq '[WARN]'
+printf '%s\n' "$out_l127" | grep -Fq '127.0.0.1'
+
+# 13f. DATA_ADVERTISE_HOST=0.0.0.0 必须拒绝
+GS_BAD_ADV="$TMP_ROOT/gs_bad_adv"
+make_grant_state "$GS_BAD_ADV" "0.0.0.0" "0.0.0.0"
+assert_fail "DATA_ADVERTISE_HOST=0.0.0.0 必须拒绝" \
+    env PATH="$GRANT_MOCK_BIN:$PATH" MOCK_UNAME=Linux sh "$RO_PROG/run.sh" --project-dir "$GS_BAD_ADV" dev grant aurora 1
+
+printf 'skynet_infra 6 清单命名/端口红线、环境变量密钥、0.0.0.0/100.64 绑定放行、私仓前缀、自定义 Docker 路径、DATA_ADVERTISE_HOST 与 dev/prod init 状态机验收通过\n'
