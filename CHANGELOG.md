@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.2
+
+- **监控标签与告警规则修复**：修复 `monitoring/alloy/config.alloy` 4 处 `skynet.node` 正则（`+` → `*`），使长度为 1 的合法 `APP_NAME` 正常提取 `app` / `area` 标签并在 `monitoring/check.sh` 补充回归校验；修复 `monitoring/prometheus/rules/game.yml` 中 `PlayerRequestSlow` 聚合维度，保留 `app`、`area`、`host` 标签以支持按项目与大区告警分流，并同步更新 `monitoring/prometheus/tests/game.test.yml`。
+- **运维文档与示例校准**：补充 `docs/ingress.md` 禁映射端口 `9091`，明确 `README.md` 中 Linux 环境下 `DATA_BIND_HOST` 与 `dev up` / `dev grant` 的生效顺序，对齐 `AGENTS.md`、`Makefile`、`docs/monitoring.md` 及监控示例文件中的容器环境变量与命名表述。
+
 ## v0.3.1
 
 - **私有化与跨平台解耦**：全部 8 个基础设施镜像（MongoDB / Redis / APISIX / 5 个监控组件）统一支持可选私仓前缀 `IMAGE_PREFIX`（非空须以 `/` 结尾，仍严格保留 `monitoring/images.env` 钉死版本不被覆盖），联动 `Makefile`、`monitoring/check.sh` 与 `tools/export_images.sh`；`stacks/monitor-agent.yaml` 支持通过 `DOCKER_DATA_ROOT` / `DOCKER_SOCK` 覆盖自定义 Docker 数据盘与 socket 路径（强制绝对路径校验）；清除 `.github/workflows/ci.yml` 中的个人仓库名硬编码与示例配置/文档中写死的 `/data/apps/...` 及 GitHub 平台绑定措辞。
