@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""APISIX 3.21.0 Standalone JSON 统一运维工具（零第三方依赖，仅依赖 python3 与 openssl）。
+"""APISIX 3.21.0 Standalone JSON 统一运维工具（零第三方依赖，仅依赖 python3）。
 
 设计边界：
-- 每个环境只有一套固定版本的公共控制工具和一个显式指定的 `INGRESS_HOME`（禁止回落到当前仓库 `.local`）；
-- 期望配置真源：`<INGRESS_HOME>/state/routes.json`（version 2，按大区记录 `node -> addr` 映射）与 `<INGRESS_HOME>/certs/<ssl_id>/`；
-- 运行期产物：`<INGRESS_HOME>/live/apisix.json`（含私钥，严格 0600/0640 无 0644 兜底，严禁进 git）与 `ssl_metrics.prom`；
+- 公网域名与 TLS/WSS 证书统一由运维 7 层 LB 终结；APISIX 仅在内网负责 HTTP/WS 路由与 Upstream 转发；
+- 每个环境只有一套固定版本的公共控制工具和一个显式指定的 `INGRESS_HOME`（绝对路径，禁止落在程序仓库目录内）；
+- 期望配置真源：`<INGRESS_HOME>/state/routes.json`（version 2，按大区记录 `node -> addr` 映射）；
+- 运行期产物：`<INGRESS_HOME>/live/apisix.json`（不含任何私钥，统一 `0644`）；
 - 首次建环境用 `render --init` 创建空名单并渲染初始文件；其余所有命令严格读取 `routes.json`，缺失/损坏/旧版一律失败；
 - 单机并发保护：先确定 `INGRESS_HOME`，再持有 `<INGRESS_HOME>/state/.ctl.lock` 非阻塞排他锁；
-- 逐台灰度分发：先在内存合成候选配置并检查 `hosts.list` → 写 `deploy.state` 标记待发布 → 原子写名单 → 逐台分发核验（`mtime+1s`、
-  `/_ingress/rev`、Control API `/v1/routes` & `/v1/upstreams`、`openssl s_client` 证书链与叶子 SHA-256 指纹）→ 全体通过才清标记；
+- 逐台灰度分发：先在内存合成候选配置并检查 `hosts.list` → 写 `deploy.state` 标记待发布 → 原子写名单 → 逐台分发核验
+  （`mtime+1s`、`/_ingress/rev`、Control API `/v1/routes` & `/v1/upstreams`）→ 全体通过才清标记；
 - 熔断与恢复：任一台失败立即回滚并复验上一份配置，熔断停止后续分发；未收敛期间禁止叠加新变更（含无变化命令），
   仅允许 `status` 与修复后执行 `apply` 收敛。
 """
@@ -19,7 +20,6 @@ import argparse
 from contextlib import contextmanager
 import copy
 from dataclasses import dataclass
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -40,9 +40,6 @@ AREA_ID_RE = re.compile(r"^[1-9][0-9]*$")
 GATE_NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 RESERVED_GAME_NODE_RE = re.compile(r"^game(?:_[1-9][0-9]*)?$")
 IPV4_PORT_RE = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3}):([1-9][0-9]{0,4})$")
-SSL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
-SNI_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
-CERT_PEM_RE = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
 
 DEFAULT_PROBE_TIMEOUT_SEC = 6.0
 DEFAULT_POST_REV_SETTLE_SEC = 1.0
@@ -58,17 +55,8 @@ class HostTarget:
     name: str
     live_dir: str
     container: str
-    tls_addr: str
     ssh_host: str = ""
     ssh_port: int = 22
-
-
-@dataclass(frozen=True)
-class CertInfo:
-    leaf_sha256: str
-    not_before: int
-    not_after: int
-    san_dns: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -76,15 +64,14 @@ class ExpectedSpec:
     rev: str
     routes: dict[str, dict[str, Any]]
     upstreams: dict[str, dict[str, int]]
-    ssls: tuple[tuple[str, tuple[str, ...], str], ...]  # (ssl_id, snis, leaf_sha256)
 
 
 def reject_repo_path(path: Path, label: str) -> Path:
-    """拒绝将含私钥或运行状态的接入目录写入程序仓库目录内，防止误提交进 Git。"""
+    """拒绝将运行状态或输出目录写入程序仓库目录内，防止误提交进 Git。"""
     resolved = path.resolve()
     if resolved == INFRA_REPO_ROOT or INFRA_REPO_ROOT in resolved.parents:
         raise CtlError(
-            f"{label} 禁止指向程序仓库目录内（防止私钥误提交进 Git）: {resolved}（仓库根目录: {INFRA_REPO_ROOT}）"
+            f"{label} 禁止指向程序仓库目录内（防止运行态配置误提交进 Git）: {resolved}（仓库根目录: {INFRA_REPO_ROOT}）"
         )
     return resolved
 
@@ -105,10 +92,6 @@ def resolve_ingress_home() -> Path:
 
 def state_dir(home: Path) -> Path:
     return reject_repo_path(home / "state", "state 目录")
-
-
-def certs_dir(home: Path) -> Path:
-    return reject_repo_path(home / "certs", "certs 目录")
 
 
 def live_dir(home: Path) -> Path:
@@ -133,16 +116,17 @@ def lock_file(home: Path) -> Path:
 
 @contextmanager
 def acquire_ctl_lock(home: Path) -> Iterator[None]:
-    """全命令周期持有的本机非阻塞排他文件锁，防止同一运维机并发改配置或交叉分发。"""
     sdir = state_dir(home)
     sdir.mkdir(parents=True, exist_ok=True)
     lpath = lock_file(home)
-    fd = os.open(str(lpath), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(str(lpath), os.O_CREAT | os.O_RDWR, 0o644)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise CtlError(f"已有另一个 apisix-ctl 进程正在运行（锁文件: {lpath}），请等待其完成后再执行") from exc
+            raise CtlError(
+                f"检测到另一个 apisix-ctl 实例正在运行（锁文件: {lpath}），请等待完成后重试"
+            ) from exc
         os.ftruncate(fd, 0)
         os.write(fd, f"pid={os.getpid()} ts={int(time.time())}\n".encode("utf-8"))
         yield
@@ -153,120 +137,14 @@ def acquire_ctl_lock(home: Path) -> Iterator[None]:
             os.close(fd)
 
 
-def _parse_int_id(raw: str, label: str) -> int:
-    if not re.match(r"^[0-9]+$", raw):
-        raise CtlError(f"非法 {label}: {raw!r}（必须为非负整数）")
-    return int(raw)
-
-
-def validate_perm_policy_for_runtime(
-    *,
-    platform_name: str,
-    euid: int | None,
-    user_gids: set[int],
-    owner_spec: str,
-    group_spec: str,
-    apisix_group_add: str,
-) -> tuple[int, int, int]:
-    """静态核对私钥文件权限策略与当前执行身份/容器 gid 的兼容性（零磁盘副作用）。"""
-    owner_s = owner_spec.strip()
-    group_s = group_spec.strip()
-    gadd_s = apisix_group_add.strip() or "636"
-    gadd_gid = _parse_int_id(gadd_s, "APISIX_GROUP_ADD")
-
-    if owner_s:
-        uid_s, sep, gid_s = owner_s.partition(":")
-        uid = _parse_int_id(uid_s, "INGRESS_FILE_OWNER uid")
-        gid = _parse_int_id(gid_s, "INGRESS_FILE_OWNER gid") if sep and gid_s else uid
-        if euid not in (None, 0) and uid != euid:
-            raise CtlError(
-                f"当前非 root 执行用户（uid={euid}）无法将 apisix.json 属主改为 INGRESS_FILE_OWNER={owner_s}；"
-                "请使用具备相应权限的维护账号，或改用当前用户所属受限组（INGRESS_FILE_GROUP + APISIX_GROUP_ADD + 0640）"
-            )
-        if euid not in (None, 0) and gid not in user_gids:
-            raise CtlError(
-                f"当前非 root 执行用户（uid={euid}）不属于组 gid={gid}，无法设置 INGRESS_FILE_OWNER={owner_s}"
-            )
-        if platform_name.startswith("linux") and uid != 636:
-            raise CtlError(
-                f"Linux 下 INGRESS_FILE_OWNER={owner_s} 生成的 0600 文件对容器 uid 636 不可读，"
-                "请指定 636:636 或改用受限组与 0640"
-            )
-        return uid, gid, 0o600
-
-    if group_s:
-        gid = _parse_int_id(group_s, "INGRESS_FILE_GROUP")
-        if platform_name == "darwin" and gid == 20:
-            raise CtlError(
-                "macOS 不应将通用主组 staff(20) 当作私钥专属组；"
-                "macOS 开发请留空 INGRESS_FILE_OWNER 与 INGRESS_FILE_GROUP（使用 0600），或使用专用受限组"
-            )
-        if euid not in (None, 0) and gid not in user_gids:
-            raise CtlError(
-                f"当前非 root 执行用户（uid={euid}）不属于组 INGRESS_FILE_GROUP={gid}，无法设置 0640 属组"
-            )
-        if platform_name.startswith("linux") and gid != 636 and gadd_gid != gid:
-            raise CtlError(
-                f"Linux 下设置 INGRESS_FILE_GROUP={gid}（0640）时必须同步设置 APISIX_GROUP_ADD={gid}，"
-                f"否则容器 uid 636 无法读取私钥文件（当前 APISIX_GROUP_ADD={gadd_gid}）"
-            )
-        return -1, gid, 0o640
-
-    # 均未设置 -> 0600（仅当前属主可读）
-    if platform_name.startswith("linux") and euid != 636:
-        raise CtlError(
-            f"Linux 下未设置 INGRESS_FILE_OWNER 或 INGRESS_FILE_GROUP 时，apisix.json 将以 0600 归属当前 uid={euid}，"
-            "容器 uid 636 无法读取；请以 root 维护账号配置 INGRESS_FILE_OWNER=636:636（0600），"
-            "或配置当前用户所属受限组 INGRESS_FILE_GROUP=<gid> + APISIX_GROUP_ADD=<gid>（0640）"
-        )
-    return -1, -1, 0o600
-
-
-def cmd_check_perms(home: Path) -> None:
-    """只读静态预检 INGRESS_HOME 父目录可写性与私钥文件权限策略（绝不创建目录、文件或锁文件）。"""
-    if home.exists():
-        if not home.is_dir():
-            raise CtlError(f"INGRESS_HOME 存在但不是目录: {home}")
-        if not os.access(home, os.W_OK | os.X_OK):
-            raise CtlError(f"INGRESS_HOME 不可写: {home}")
-    else:
-        parent = home.parent
-        if not parent.is_dir():
-            raise CtlError(f"INGRESS_HOME 父目录不存在: {parent}（请运维先创建父目录）")
-        if not os.access(parent, os.W_OK | os.X_OK):
-            raise CtlError(f"INGRESS_HOME 父目录不可写: {parent}")
-
-    _, _, mode, _, _ = resolve_secret_perm_policy()
-    print(f"权限预检通过: INGRESS_HOME={home} json_mode={oct(mode)}")
-
-
-def resolve_secret_perm_policy(*, remote: bool = False) -> tuple[int, int, int, str, str]:
-    """预检、发布、备份和回滚共用权限规则。远端执行账号的 chown 权限由 SSH 目标机检查。"""
-    owner = os.environ.get("INGRESS_FILE_OWNER", "").strip()
-    group = os.environ.get("INGRESS_FILE_GROUP", "").strip()
-    if remote and not (owner or group):
-        raise CtlError("SSH 发布须显式配置 INGRESS_FILE_OWNER 或 INGRESS_FILE_GROUP")
-    uid, gid, mode = validate_perm_policy_for_runtime(
-        platform_name="linux" if remote else sys.platform,
-        euid=None if remote else os.geteuid(),
-        user_gids=set(os.getgroups()) | {os.getegid()},
-        owner_spec=owner,
-        group_spec=group,
-        apisix_group_add=os.environ.get("APISIX_GROUP_ADD", "636"),
-    )
-    return uid, gid, mode, f"{uid}:{gid}" if uid != -1 else "", str(gid) if mode == 0o640 else ""
-
-
 def atomic_write_text(
     path: Path,
     content: str,
-    mode: int | None = None,
+    mode: int = 0o644,
     *,
-    uid: int = -1,
-    gid: int = -1,
     min_mtime_gt: int | None = None,
 ) -> None:
-    """使用 tempfile.mkstemp（初始即 0600）原子写入文件，避免短暂全员可读窗口。"""
+    """原子写入文件并按需保证整数秒 mtime 递增。"""
     reject_repo_path(path.parent, "目标目录")
     reject_repo_path(path, "目标文件")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -277,16 +155,7 @@ def atomic_write_text(
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        if uid != -1 or gid != -1:
-            try:
-                os.chown(tmp_path, uid, gid)
-            except OSError as exc:
-                raise CtlError(
-                    f"设置 {path} 属主/属组（uid={uid}, gid={gid}）失败: {exc}。"
-                    "请使用有相应权限的维护账号，或改用当前执行者可设置的受限属组（INGRESS_FILE_GROUP + APISIX_GROUP_ADD）"
-                ) from exc
-        if mode is not None:
-            os.chmod(tmp_path, mode)
+        os.chmod(tmp_path, mode)
         if min_mtime_gt is not None:
             cur_m = int(tmp_path.stat().st_mtime)
             if cur_m <= min_mtime_gt:
@@ -325,7 +194,7 @@ def validate_gate_node_name(node: str) -> str:
 
 
 def validate_upstream_addr(addr: str) -> str:
-    """校验 APISIX 上游地址：仅允许接入机可达的私网字面 IPv4（10/8、172.16-31/12、192.168/16，无前导零）+ 合法端口。"""
+    """校验 APISIX 上游地址：允许接入机可达的私网字面 IPv4（10/8、100.64/10、172.16-31/12、192.168/16）+ 合法端口。"""
     raw = addr.strip()
     m = IPV4_PORT_RE.match(raw)
     if not m:
@@ -349,10 +218,15 @@ def validate_upstream_addr(addr: str) -> str:
         )
     if octets == [0, 0, 0, 0]:
         raise CtlError(f"禁止将 0.0.0.0 写入 APISIX Upstream 节点: {addr!r}")
-    is_private = (n1 == 10) or (n1 == 172 and 16 <= n2 <= 31) or (n1 == 192 and n2 == 168)
+    is_private = (
+        n1 == 10
+        or (n1 == 100 and 64 <= n2 <= 127)
+        or (n1 == 172 and 16 <= n2 <= 31)
+        or (n1 == 192 and n2 == 168)
+    )
     if not is_private:
         raise CtlError(
-            f"APISIX 上游地址仅允许私网字面 IPv4（10/8、172.16-31/12、192.168/16），拒绝公网或非常规地址: {addr!r}"
+            f"APISIX 上游地址仅允许私网字面 IPv4（10/8、100.64/10、172.16-31/12、192.168/16），拒绝公网或非常规地址: {addr!r}"
         )
     port = int(port_s)
     if port < 1 or port > 65535:
@@ -458,185 +332,18 @@ def require_converged(home: Path) -> None:
         )
 
 
-def validate_ssl_id(ssl_id: str) -> str:
-    if not SSL_ID_RE.match(ssl_id):
-        raise CtlError(f"非法 ssl_id: {ssl_id!r}（仅允许字母/数字开头，1~64 位 [A-Za-z0-9_.-]）")
-    return ssl_id
-
-
-def parse_sni_list(raw: str) -> list[str]:
-    items = [x.strip().lower() for x in raw.split(",") if x.strip()]
-    if not items:
-        raise CtlError("SNI 列表不能为空")
-    out: list[str] = []
-    seen: set[str] = set()
-    for sni in items:
-        if not SNI_RE.match(sni):
-            raise CtlError(f"非法 SNI 域名: {sni!r}")
-        if sni not in seen:
-            seen.add(sni)
-            out.append(sni)
-    return sorted(out)
-
-
-def parse_openssl_gmt_time(raw: str) -> int:
-    s = " ".join(raw.strip().split())
-    try:
-        dt = datetime.strptime(s, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-    except ValueError as exc:
-        raise CtlError(f"无法解析证书时间字段: {raw!r}") from exc
-    return int(dt.timestamp())
-
-
-def inspect_cert_pem(cert_pem: str) -> CertInfo:
-    proc = subprocess.run(
-        ["openssl", "x509", "-noout", "-text", "-fingerprint", "-sha256", "-dates"],
-        input=cert_pem.encode("utf-8"),
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise CtlError(f"解析证书失败: {proc.stderr.decode('utf-8', errors='replace').strip()}")
-    out = proc.stdout.decode("utf-8", errors="replace")
-    lines = out.splitlines()
-
-    leaf_sha256 = ""
-    not_before: int | None = None
-    not_after: int | None = None
-    san_dns: list[str] = []
-
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if "Fingerprint=" in stripped and stripped.lower().startswith("sha256"):
-            leaf_sha256 = stripped.split("=", 1)[1].strip().upper()
-        elif stripped.startswith("notBefore="):
-            not_before = parse_openssl_gmt_time(stripped.split("=", 1)[1])
-        elif stripped.startswith("notAfter="):
-            not_after = parse_openssl_gmt_time(stripped.split("=", 1)[1])
-        elif "X509v3 Subject Alternative Name:" in stripped:
-            if idx + 1 < len(lines):
-                for entry in lines[idx + 1].split(","):
-                    e = entry.strip()
-                    if e.startswith("DNS:"):
-                        san_dns.append(e[4:].strip().lower())
-
-    if not leaf_sha256 or not_before is None or not_after is None:
-        raise CtlError("证书缺少 SHA-256 指纹或有效期字段")
-    return CertInfo(
-        leaf_sha256=leaf_sha256,
-        not_before=not_before,
-        not_after=not_after,
-        san_dns=tuple(sorted(set(san_dns))),
-    )
-
-
-def verify_cert_and_key(cert_pem: str, key_pem: str, snis: list[str], now_ts: int | None = None) -> CertInfo:
-    """严格校验证书与私钥：公钥匹配（RSA/ECDSA 通用）、已生效且未过期、SAN 覆盖全部目标 SNI（禁 CN 兜底）。"""
-    info = inspect_cert_pem(cert_pem)
-
-    p_cert = subprocess.run(
-        ["openssl", "x509", "-pubkey", "-noout"],
-        input=cert_pem.encode("utf-8"),
-        capture_output=True,
-        check=False,
-    )
-    if p_cert.returncode != 0:
-        raise CtlError(f"提取证书公钥失败: {p_cert.stderr.decode('utf-8', errors='replace').strip()}")
-
-    p_key = subprocess.run(
-        ["openssl", "pkey", "-pubout"],
-        input=key_pem.encode("utf-8"),
-        capture_output=True,
-        check=False,
-    )
-    if p_key.returncode != 0:
-        raise CtlError(f"解析私钥失败: {p_key.stderr.decode('utf-8', errors='replace').strip()}")
-
-    if p_cert.stdout.strip() != p_key.stdout.strip():
-        raise CtlError("证书与私钥公钥不匹配（拒绝导入）")
-
-    now = int(time.time()) if now_ts is None else now_ts
-    if now < info.not_before:
-        raise CtlError(f"证书尚未进入有效期（notBefore={info.not_before}, now={now}）")
-    if now >= info.not_after:
-        raise CtlError(f"证书已过期（notAfter={info.not_after}, now={now}）")
-
-    if not info.san_dns:
-        raise CtlError("证书缺少 X509v3 Subject Alternative Name (DNS SAN)，禁止仅凭 CN 兜底")
-
-    for sni in snis:
-        if not san_covers_sni(info.san_dns, sni):
-            raise CtlError(f"证书 SAN {list(info.san_dns)} 未覆盖目标 SNI {sni!r}")
-
-    return info
-
-
-def san_covers_sni(san_dns: tuple[str, ...], sni: str) -> bool:
-    target = sni.lower()
-    for pat in san_dns:
-        if pat == target:
-            return True
-        if pat.startswith("*.") and not target.startswith("*."):
-            suffix = pat[1:]  # ".example.com"
-            if target.endswith(suffix):
-                prefix = target[: -len(suffix)]
-                if prefix and "." not in prefix:
-                    return True
-    return False
-
-
-def probe_hostname_for_sni(sni: str) -> str:
-    if sni.startswith("*."):
-        return "probe." + sni[2:]
-    return sni
-
-
-def load_all_certs(home: Path) -> list[dict[str, Any]]:
-    cdir = certs_dir(home)
-    if not cdir.is_dir():
-        return []
-    entries: list[dict[str, Any]] = []
-    for sub in sorted(cdir.iterdir()):
-        if not sub.is_dir() or sub.name.startswith("."):
-            continue
-        reject_repo_path(sub, f"证书目录 {sub.name}")
-        ssl_id = validate_ssl_id(sub.name)
-        meta_path = sub / "meta.json"
-        cert_path = sub / "cert.pem"
-        key_path = sub / "key.pem"
-        if not (meta_path.is_file() and cert_path.is_file() and key_path.is_file()):
-            raise CtlError(f"证书目录 {sub} 缺少 meta.json / cert.pem / key.pem")
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        snis = parse_sni_list(",".join(meta.get("snis") or []))
-        cert_pem = cert_path.read_text(encoding="utf-8")
-        key_pem = key_path.read_text(encoding="utf-8")
-        info = verify_cert_and_key(cert_pem, key_pem, snis)
-        entries.append(
-            {
-                "id": ssl_id,
-                "snis": snis,
-                "cert": cert_pem,
-                "key": key_pem,
-                "leaf_sha256": info.leaf_sha256,
-                "not_before": info.not_before,
-                "not_after": info.not_after,
-            }
-        )
-    return entries
-
-
 def build_apisix_artifacts(
     home: Path,
     *,
     areas_override: dict[str, dict[str, Any]] | None = None,
-    certs_override: list[dict[str, Any]] | None = None,
-) -> tuple[dict[str, Any], str, str]:
-    """根据 routes.json + certs/ 合成 (apisix_doc, ssl_metrics_prom, rev)。
+) -> tuple[dict[str, Any], str]:
+    """根据 routes.json 合成 (apisix_doc, rev)。
 
     Route 精确匹配 `/g/<game>/area_<area_id>/ws` 并原样转发给 Gate（无 proxy-rewrite）。
+    内部探针 `/_ingress/rev` 经 `realip_remote_addr == 127.0.0.1` 仅允许容器本机回环访问，
+    即使启用 `real_ip_from: 0.0.0.0/0` 也无法通过伪造 X-Forwarded-For 从外部探测。
     """
     areas = validate_areas_map(areas_override, "候选路由清单") if areas_override is not None else load_routes_state(home)
-    certs = certs_override if certs_override is not None else load_all_certs(home)
 
     upstreams: list[dict[str, Any]] = []
     routes: list[dict[str, Any]] = []
@@ -681,19 +388,8 @@ def build_apisix_artifacts(
             }
         )
 
-    seen_snis: dict[str, str] = {}
-    for c in certs:
-        for sni in c["snis"]:
-            if sni in seen_snis:
-                raise CtlError(f"证书 SNI 冲突: {sni!r} 同时存在于 {seen_snis[sni]!r} 与 {c['id']!r}")
-            seen_snis[sni] = c["id"]
-
-    ssls: list[dict[str, Any]] = [
-        {"id": c["id"], "cert": c["cert"], "key": c["key"], "snis": c["snis"]} for c in certs
-    ]
-
     digest_input = json.dumps(
-        {"upstreams": upstreams, "routes": routes, "ssls": ssls},
+        {"upstreams": upstreams, "routes": routes},
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -704,7 +400,7 @@ def build_apisix_artifacts(
         {
             "id": "_ingress_meta",
             "uri": "/_ingress/rev",
-            "remote_addrs": ["127.0.0.1"],
+            "vars": [["realip_remote_addr", "==", "127.0.0.1"]],
             "plugins": {
                 "mocking": {
                     "response_status": 200,
@@ -719,23 +415,7 @@ def build_apisix_artifacts(
         "upstreams": upstreams,
         "routes": routes_with_meta,
     }
-    if ssls:
-        doc["ssls"] = ssls
-
-    prom_lines = [
-        "# HELP ingress_ssl_cert_count Number of configured TLS certificates on APISIX ingress",
-        "# TYPE ingress_ssl_cert_count gauge",
-        f"ingress_ssl_cert_count {len(certs)}",
-        "# HELP ingress_ssl_cert_expiry_timestamp_seconds TLS certificate notAfter Unix timestamp in seconds",
-        "# TYPE ingress_ssl_cert_expiry_timestamp_seconds gauge",
-    ]
-    for c in certs:
-        for sni in c["snis"]:
-            prom_lines.append(
-                f'ingress_ssl_cert_expiry_timestamp_seconds{{ssl_id="{c["id"]}",sni="{sni}"}} {c["not_after"]}'
-            )
-    prom_text = "\n".join(prom_lines) + "\n"
-    return doc, prom_text, rev
+    return doc, rev
 
 
 def _format_node_addr(host: str, port: int | str) -> str:
@@ -776,19 +456,12 @@ def spec_from_apisix_doc(doc: dict[str, Any]) -> ExpectedSpec:
                 nodes_norm[_format_node_addr(n["host"], n["port"])] = int(n.get("weight", 1))
         upstreams_map[uid] = nodes_norm
 
-    ssls_list: list[tuple[str, tuple[str, ...], str]] = []
-    for s in doc.get("ssls") or []:
-        info = inspect_cert_pem(str(s["cert"]))
-        snis = tuple(sorted(str(x).lower() for x in (s.get("snis") or [])))
-        ssls_list.append((str(s["id"]), snis, info.leaf_sha256))
-
     if not rev:
         raise CtlError("apisix.json 缺少 _ingress_meta.rev 字段")
     return ExpectedSpec(
         rev=rev,
         routes=routes_map,
         upstreams=upstreams_map,
-        ssls=tuple(ssls_list),
     )
 
 
@@ -814,7 +487,7 @@ def parse_hosts_list(home: Path) -> list[HostTarget]:
                 raise CtlError(f"{hfile}:{lineno}: 非法参数 {token!r}，格式须为 key=value")
             k, v = token.split("=", 1)
             kv[k.strip()] = v.strip()
-        for req in ("name", "live", "container", "tls"):
+        for req in ("name", "live", "container"):
             if not kv.get(req):
                 raise CtlError(f"{hfile}:{lineno}: 缺少必填项 {req}=")
         if kind == "ssh" and not kv.get("host"):
@@ -832,21 +505,12 @@ def parse_hosts_list(home: Path) -> list[HostTarget]:
                 name=name,
                 live_dir=kv["live"],
                 container=kv["container"],
-                tls_addr=kv["tls"],
                 ssh_host=kv.get("host", ""),
                 ssh_port=ssh_port,
             )
         )
     if not targets:
         raise CtlError(f"{hfile} 中未定义任何接入机目标")
-    return targets
-
-
-def publish_targets(home: Path) -> list[HostTarget]:
-    """在修改名单、证书或发布标记前检查所有目标的权限配置。"""
-    targets = parse_hosts_list(home)
-    for kind in {target.kind for target in targets}:
-        resolve_secret_perm_policy(remote=kind == "ssh")
     return targets
 
 
@@ -863,15 +527,12 @@ def _sleep_for_next_mtime(existing_path: Path) -> int | None:
     return old_mtime
 
 
-def write_live_dir_local(out_dir: Path, doc_json: str, prom_text: str, save_prev: bool) -> ExpectedSpec | None:
-    """原子写出本地 live/apisix.json（0600/0640 无 0644 兜底）与 ssl_metrics.prom（0644），含受限 .prev 备份。"""
+def write_live_dir_local(out_dir: Path, doc_json: str, save_prev: bool) -> ExpectedSpec | None:
+    """原子写出本地 live/apisix.json（0644），含 .prev 备份。"""
     out_dir = reject_repo_path(out_dir, "本地 live 输出目录")
-    uid, gid, json_mode, _owner_spec, _group_spec = resolve_secret_perm_policy()
     out_dir.mkdir(parents=True, exist_ok=True)
     target_json = out_dir / "apisix.json"
-    target_prom = out_dir / "ssl_metrics.prom"
     prev_json = out_dir / "apisix.json.prev"
-    prev_prom = out_dir / "ssl_metrics.prom.prev"
 
     prev_spec: ExpectedSpec | None = None
     if save_prev and target_json.is_file():
@@ -880,25 +541,20 @@ def write_live_dir_local(out_dir: Path, doc_json: str, prom_text: str, save_prev
             prev_spec = spec_from_apisix_doc(json.loads(prev_json_text))
         except Exception:
             prev_spec = None
-        atomic_write_text(prev_json, prev_json_text, json_mode, uid=uid, gid=gid)
-        if target_prom.is_file():
-            atomic_write_text(prev_prom, target_prom.read_text(encoding="utf-8"), 0o644, uid=uid, gid=gid)
+        atomic_write_text(prev_json, prev_json_text, 0o644)
 
     old_mtime = _sleep_for_next_mtime(target_json)
-    atomic_write_text(target_prom, prom_text, 0o644, uid=uid, gid=gid)
-    atomic_write_text(target_json, doc_json, json_mode, uid=uid, gid=gid, min_mtime_gt=old_mtime)
+    atomic_write_text(target_json, doc_json, 0o644, min_mtime_gt=old_mtime)
     return prev_spec
 
 
 def rollback_live_dir_local(out_dir: Path) -> ExpectedSpec:
     prev_json = out_dir / "apisix.json.prev"
-    prev_prom = out_dir / "ssl_metrics.prom.prev"
-    if not prev_json.is_file() or not prev_prom.is_file():
-        raise CtlError(f"{out_dir} 缺少 apisix.json.prev 或 ssl_metrics.prom.prev，无法自动回滚")
+    if not prev_json.is_file():
+        raise CtlError(f"{out_dir} 缺少 apisix.json.prev，无法自动回滚")
     prev_text = prev_json.read_text(encoding="utf-8")
-    prev_prom_text = prev_prom.read_text(encoding="utf-8")
     prev_spec = spec_from_apisix_doc(json.loads(prev_text))
-    write_live_dir_local(out_dir, prev_text, prev_prom_text, save_prev=False)
+    write_live_dir_local(out_dir, prev_text, save_prev=False)
     return prev_spec
 
 
@@ -915,29 +571,16 @@ def _ssh_base_cmd(target: HostTarget) -> list[str]:
     ]
 
 
-def _ssh_write_file(target: HostTarget, remote_path: str, content: str, *, secret: bool) -> None:
-    """经 ssh stdin + umask 077 写入远端临时文件，确保含私钥文件自创建起即 0600，无短暂全员可读窗口。"""
+def _ssh_write_file(target: HostTarget, remote_path: str, content: str) -> None:
     q_path = shlex.quote(remote_path)
     q_dir = shlex.quote(str(Path(remote_path).parent))
-    umask_prefix = "umask 077; " if secret else "umask 022; "
-    cmd = _ssh_base_cmd(target) + [f"{umask_prefix}mkdir -p {q_dir} && cat > {q_path}"]
+    cmd = _ssh_base_cmd(target) + [f"umask 022; mkdir -p {q_dir} && cat > {q_path}"]
     proc = subprocess.run(cmd, input=content.encode("utf-8"), capture_output=True, check=False)
     if proc.returncode != 0:
         raise CtlError(f"远端写入 {target.name}:{remote_path} 失败: {proc.stderr.decode('utf-8', errors='replace').strip()}")
 
 
-def _remote_perm_cmd(json_path_q: str, prom_path_q: str, owner_spec: str, group_spec: str) -> str:
-    if owner_spec:
-        q_own = shlex.quote(owner_spec)
-        return f"chown {q_own} {json_path_q} {prom_path_q} && chmod 0600 {json_path_q} && chmod 0644 {prom_path_q}"
-    if group_spec:
-        q_grp = shlex.quote(group_spec)
-        return f"chgrp {q_grp} {json_path_q} {prom_path_q} && chmod 0640 {json_path_q} && chmod 0644 {prom_path_q}"
-    return f"chmod 0600 {json_path_q} && chmod 0644 {prom_path_q}"
-
-
-def write_live_dir_ssh(target: HostTarget, doc_json: str, prom_text: str) -> ExpectedSpec | None:
-    _uid, _gid, _json_mode, owner_spec, group_spec = resolve_secret_perm_policy(remote=True)
+def write_live_dir_ssh(target: HostTarget, doc_json: str) -> ExpectedSpec | None:
     prev_spec: ExpectedSpec | None = None
     get_prev = subprocess.run(
         _ssh_base_cmd(target) + [f"cat {shlex.quote(target.live_dir + '/apisix.json')} 2>/dev/null || true"],
@@ -953,36 +596,26 @@ def write_live_dir_ssh(target: HostTarget, doc_json: str, prom_text: str) -> Exp
             prev_spec = None
 
     r_tmp_json = f"{target.live_dir}/.apisix.json.{os.getpid()}.tmp"
-    r_tmp_prom = f"{target.live_dir}/.ssl_metrics.prom.{os.getpid()}.tmp"
-    _ssh_write_file(target, r_tmp_json, doc_json, secret=True)
-    _ssh_write_file(target, r_tmp_prom, prom_text, secret=False)
+    _ssh_write_file(target, r_tmp_json, doc_json)
 
     q_live = shlex.quote(target.live_dir)
     q_r_json = shlex.quote(r_tmp_json)
-    q_r_prom = shlex.quote(r_tmp_prom)
-    perm_cmd = _remote_perm_cmd(q_r_json, q_r_prom, owner_spec, group_spec)
-    prev_perm_cmd = _remote_perm_cmd('"$tgt.prev.tmp"', '"$prom.prev.tmp"', owner_spec, group_spec)
     remote_script = f"""set -eu
-umask 077
 tgt={q_live}/apisix.json
-prom={q_live}/ssl_metrics.prom
-trap 'rm -f {q_r_json} {q_r_prom} "$tgt.prev.tmp" "$prom.prev.tmp"' EXIT
-if [ -f "$tgt" ] && [ -f "$prom" ]; then
+trap 'rm -f {q_r_json} "$tgt.prev.tmp"' EXIT
+if [ -f "$tgt" ]; then
   cat "$tgt" > "$tgt.prev.tmp"
-  cat "$prom" > "$prom.prev.tmp"
-  {prev_perm_cmd}
-  mv -f "$prom.prev.tmp" "$prom.prev"
+  chmod 0644 "$tgt.prev.tmp"
   mv -f "$tgt.prev.tmp" "$tgt.prev"
 fi
-{perm_cmd}
+chmod 0644 {q_r_json}
 if [ -f "$tgt" ]; then
   old_m=$(stat -c %Y "$tgt" 2>/dev/null || stat -f %m "$tgt")
   while [ "$(date +%s)" -le "$old_m" ]; do
     sleep 1
   done
 fi
-touch {q_r_json} {q_r_prom}
-mv -f {q_r_prom} "$prom"
+touch {q_r_json}
 mv -f {q_r_json} "$tgt"
 """
     proc = subprocess.run(_ssh_base_cmd(target) + [remote_script], capture_output=True, check=False)
@@ -992,7 +625,6 @@ mv -f {q_r_json} "$tgt"
 
 
 def rollback_live_dir_ssh(target: HostTarget) -> ExpectedSpec:
-    _uid, _gid, _json_mode, owner_spec, group_spec = resolve_secret_perm_policy(remote=True)
     q_live = shlex.quote(target.live_dir)
     get_prev = subprocess.run(
         _ssh_base_cmd(target) + [f"cat {q_live}/apisix.json.prev"],
@@ -1002,22 +634,17 @@ def rollback_live_dir_ssh(target: HostTarget) -> ExpectedSpec:
     if get_prev.returncode != 0 or not get_prev.stdout.strip():
         raise CtlError(f"远端 {target.name} 缺少 apisix.json.prev，无法回滚")
     prev_spec = spec_from_apisix_doc(json.loads(get_prev.stdout.decode("utf-8")))
-    rb_perm_cmd = _remote_perm_cmd('"$tgt.rb.tmp"', '"$prom.rb.tmp"', owner_spec, group_spec)
     remote_script = f"""set -eu
-umask 077
 tgt={q_live}/apisix.json
-prom={q_live}/ssl_metrics.prom
-trap 'rm -f "$prom.rb.tmp" "$tgt.rb.tmp"' EXIT
-[ -f "$tgt.prev" ] && [ -f "$prom.prev" ]
+trap 'rm -f "$tgt.rb.tmp"' EXIT
+[ -f "$tgt.prev" ]
 old_m=$(stat -c %Y "$tgt" 2>/dev/null || stat -f %m "$tgt" 2>/dev/null || echo 0)
 while [ "$(date +%s)" -le "$old_m" ]; do
   sleep 1
 done
-cat "$prom.prev" > "$prom.rb.tmp"
 cat "$tgt.prev" > "$tgt.rb.tmp"
-{rb_perm_cmd}
-touch "$prom.rb.tmp" "$tgt.rb.tmp"
-mv -f "$prom.rb.tmp" "$prom"
+chmod 0644 "$tgt.rb.tmp"
+touch "$tgt.rb.tmp"
 mv -f "$tgt.rb.tmp" "$tgt"
 """
     proc = subprocess.run(_ssh_base_cmd(target) + [remote_script], capture_output=True, check=False)
@@ -1109,34 +736,6 @@ def probe_control_entities(target: HostTarget) -> tuple[dict[str, dict[str, Any]
     return actual_routes, actual_upstreams
 
 
-def probe_tls_leaf_sha256(tls_addr: str, sni: str) -> str:
-    probe_host = probe_hostname_for_sni(sni)
-    cmd = [
-        "openssl",
-        "s_client",
-        "-connect",
-        tls_addr,
-        "-servername",
-        probe_host,
-        "-verify_hostname",
-        probe_host,
-        "-verify_return_error",
-    ]
-    cafile = os.environ.get("INGRESS_SSL_CAFILE", "").strip()
-    if cafile:
-        cmd.extend(["-CAfile", cafile])
-    proc = subprocess.run(cmd, input=b"", capture_output=True, check=False, timeout=8)
-    out = proc.stdout.decode("utf-8", errors="replace")
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise CtlError(f"openssl s_client 校验 {tls_addr} (SNI={probe_host}) 失败: {err or out[-200:]}")
-    m = CERT_PEM_RE.search(out)
-    if not m:
-        raise CtlError(f"openssl s_client ({tls_addr} SNI={probe_host}) 未返回有效叶子证书")
-    info = inspect_cert_pem(m.group(0))
-    return info.leaf_sha256
-
-
 def check_spec_against_control(
     expected: ExpectedSpec,
     actual_routes: dict[str, dict[str, Any]],
@@ -1173,7 +772,7 @@ def check_spec_against_control(
 
 
 def verify_target(target: HostTarget, expected: ExpectedSpec) -> None:
-    """有超时轮询抽查目标机：rev → 等待多 worker 沉降 → Control API 全集合与绑定/节点相等 → s_client 完整链/主机名/SHA-256 指纹。"""
+    """有超时轮询抽查目标机：rev → 等待多 worker 沉降 → Control API 全集合与绑定/节点相等。"""
     timeout_sec = float(os.environ.get("INGRESS_PROBE_TIMEOUT_SEC", str(DEFAULT_PROBE_TIMEOUT_SEC)))
     settle_sec = float(os.environ.get("INGRESS_POST_REV_SETTLE_SEC", str(DEFAULT_POST_REV_SETTLE_SEC)))
 
@@ -1209,25 +808,6 @@ def verify_target(target: HostTarget, expected: ExpectedSpec) -> None:
             raise CtlError(f"主机 {target.name} Control API 核验失败: {last_err}")
         time.sleep(0.3)
 
-    for ssl_id, snis, exp_sha256 in expected.ssls:
-        for sni in snis:
-            deadline = time.monotonic() + timeout_sec
-            last_err = ""
-            while True:
-                try:
-                    got_sha256 = probe_tls_leaf_sha256(target.tls_addr, sni)
-                    if got_sha256 == exp_sha256:
-                        break
-                    last_err = (
-                        f"ssl_id={ssl_id} SNI={sni} 证书指纹不匹配 "
-                        f"expected={exp_sha256} actual={got_sha256}"
-                    )
-                except Exception as exc:
-                    last_err = str(exc)
-                if time.monotonic() >= deadline:
-                    raise CtlError(f"主机 {target.name} TLS 握手核验失败: {last_err}")
-                time.sleep(0.3)
-
 
 def print_cluster_summary(target_rev: str, host_results: dict[str, dict[str, str]]) -> None:
     print(f"发布状态汇总 (expected_rev={target_rev}):", file=sys.stderr)
@@ -1242,12 +822,11 @@ def print_cluster_summary(target_rev: str, host_results: dict[str, dict[str, str
 def deploy_to_all_hosts(
     home: Path,
     doc: dict[str, Any],
-    prom_text: str,
     rev: str,
     *,
     targets: list[HostTarget] | None = None,
 ) -> None:
-    resolved_targets = targets if targets is not None else publish_targets(home)
+    resolved_targets = targets if targets is not None else parse_hosts_list(home)
     expected = spec_from_apisix_doc(doc)
     doc_json = json.dumps(doc, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
@@ -1260,9 +839,9 @@ def deploy_to_all_hosts(
         prev_spec: ExpectedSpec | None = None
         try:
             if target.kind == "local":
-                prev_spec = write_live_dir_local(Path(target.live_dir), doc_json, prom_text, save_prev=True)
+                prev_spec = write_live_dir_local(Path(target.live_dir), doc_json, save_prev=True)
             else:
-                prev_spec = write_live_dir_ssh(target, doc_json, prom_text)
+                prev_spec = write_live_dir_ssh(target, doc_json)
             verify_target(target, expected)
             host_results[target.name] = {"status": "ok", "actual_rev": rev, "detail": "verified"}
             save_deploy_state(home, {"target_rev": rev, "updated_at": int(time.time()), "hosts": host_results})
@@ -1340,16 +919,15 @@ def _check_clean_for_init(home: Path) -> None:
 
 def cmd_render(home: Path, out_dir_arg: str | None, init_mode: bool) -> None:
     with acquire_ctl_lock(home):
-        resolve_secret_perm_policy()
         out_dir = reject_repo_path(Path(out_dir_arg), "--out-dir") if out_dir_arg else live_dir(home)
         if init_mode:
             _check_clean_for_init(home)
             save_routes_state(home, {})
-        doc, prom_text, rev = build_apisix_artifacts(home)
+        doc, rev = build_apisix_artifacts(home)
         doc_json = json.dumps(doc, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
-        write_live_dir_local(out_dir, doc_json, prom_text, save_prev=False)
+        write_live_dir_local(out_dir, doc_json, save_prev=False)
         prefix = "[init] 已初始化空路由清单并合成" if init_mode else "已本地合成"
-        print(f"{prefix} {out_dir / 'apisix.json'} 与 ssl_metrics.prom (rev={rev})")
+        print(f"{prefix} {out_dir / 'apisix.json'} (rev={rev})")
 
 
 def _find_addr_owner(areas: dict[str, dict[str, Any]], addr: str) -> tuple[str, str] | None:
@@ -1371,10 +949,8 @@ def _mutate_gate_registry(
 ) -> None:
     """gate-add / gate-move / gate-remove 共用的唯一变更流程。"""
     with acquire_ctl_lock(home):
-        # 1. 上次未收敛不得返回成功（即使本次请求是幂等无变化）
         require_converged(home)
 
-        # 2. 参数与当前磁盘名单严格校验
         game = validate_game(game_raw)
         area_id = validate_area_id(area_raw)
         node = validate_gate_node_name(node_raw)
@@ -1441,130 +1017,30 @@ def _mutate_gate_registry(
         else:
             raise CtlError(f"未知 gate 变更操作: {op}")
 
-        # 3. 写盘前先在内存合成候选配置并校验 hosts.list
-        doc, prom_text, rev = build_apisix_artifacts(home, areas_override=candidate)
-        targets = publish_targets(home)
+        doc, rev = build_apisix_artifacts(home, areas_override=candidate)
+        targets = parse_hosts_list(home)
 
-        # 4. 先标记待发布，再原子落盘名单，再逐台分发核验，全体通过才清标记
         pending_hosts = {
             t.name: {"status": "pending", "actual_rev": "unchanged", "detail": ""} for t in targets
         }
         save_deploy_state(home, {"target_rev": rev, "updated_at": int(time.time()), "hosts": pending_hosts})
         save_routes_state(home, candidate)
-        deploy_to_all_hosts(home, doc, prom_text, rev, targets=targets)
-
-
-def cmd_ssl_set(
-    home: Path, ssl_id_raw: str, cert_path_s: str, key_path_s: str, snis_raw: str, render_only: bool
-) -> None:
-    with acquire_ctl_lock(home):
-        require_converged(home)
-        # 严格校验 routes.json 存在且合法，绝不在名单缺失时修改证书或分发
-        areas = load_routes_state(home)
-        targets: list[HostTarget] | None = None
-        if render_only:
-            resolve_secret_perm_policy()
-        else:
-            targets = publish_targets(home)
-        ssl_id = validate_ssl_id(ssl_id_raw)
-        snis = parse_sni_list(snis_raw)
-        cpath = Path(cert_path_s)
-        kpath = Path(key_path_s)
-        if not cpath.is_file():
-            raise CtlError(f"找不到证书文件: {cpath}")
-        if not kpath.is_file():
-            raise CtlError(f"找不到私钥文件: {kpath}")
-        cert_pem = cpath.read_text(encoding="utf-8")
-        key_pem = kpath.read_text(encoding="utf-8")
-        info = verify_cert_and_key(cert_pem, key_pem, snis)
-
-        # 落盘前先构造候选证书集合并在内存校验 SNI 冲突与合成产物
-        existing_certs = load_all_certs(home)
-        candidate_certs: list[dict[str, Any]] = []
-        for existing in existing_certs:
-            if existing["id"] == ssl_id:
-                continue
-            overlap = sorted(set(existing["snis"]) & set(snis))
-            if overlap:
-                raise CtlError(
-                    f"证书 SNI 冲突: {overlap!r} 已被证书 {existing['id']!r} 占用（拒绝写入 {ssl_id!r}）"
-                )
-            candidate_certs.append(existing)
-        candidate_certs.append(
-            {
-                "id": ssl_id,
-                "snis": snis,
-                "cert": cert_pem,
-                "key": key_pem,
-                "leaf_sha256": info.leaf_sha256,
-                "not_before": info.not_before,
-                "not_after": info.not_after,
-            }
-        )
-        candidate_certs.sort(key=lambda c: c["id"])
-        doc, prom_text, rev = build_apisix_artifacts(home, areas_override=areas, certs_override=candidate_certs)
-
-        if not render_only:
-            assert targets is not None
-            pending_hosts = {
-                t.name: {"status": "pending", "actual_rev": "unchanged", "detail": ""} for t in targets
-            }
-            save_deploy_state(home, {"target_rev": rev, "updated_at": int(time.time()), "hosts": pending_hosts})
-
-        certs_root = reject_repo_path(certs_dir(home), "证书根目录")
-        dst_dir = reject_repo_path(certs_root / ssl_id, f"证书目录 {ssl_id}")
-        reject_repo_path(dst_dir / "key.pem", f"证书私钥 {ssl_id}")
-        reject_repo_path(dst_dir / "cert.pem", f"证书文件 {ssl_id}")
-        reject_repo_path(dst_dir / "meta.json", f"证书元数据 {ssl_id}")
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(certs_root, 0o700)
-        os.chmod(dst_dir, 0o700)
-        atomic_write_text(dst_dir / "cert.pem", cert_pem, 0o644)
-        atomic_write_text(dst_dir / "key.pem", key_pem, 0o600)
-        atomic_write_text(
-            dst_dir / "meta.json",
-            json.dumps(
-                {
-                    "id": ssl_id,
-                    "snis": snis,
-                    "leaf_sha256": info.leaf_sha256,
-                    "not_before": info.not_before,
-                    "not_after": info.not_after,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-            + "\n",
-            0o644,
-        )
-        print(
-            f"证书 {ssl_id} 校验通过 snis={snis} sha256={info.leaf_sha256} "
-            f"remaining_days={(info.not_after - int(time.time())) // 86400}"
-        )
-
-        if render_only:
-            doc_json = json.dumps(doc, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
-            write_live_dir_local(live_dir(home), doc_json, prom_text, save_prev=False)
-            print(f"[render-only] 已保存证书 {ssl_id} 并合成 {live_dir(home) / 'apisix.json'} (rev={rev})")
-            return
-
-        deploy_to_all_hosts(home, doc, prom_text, rev, targets=targets)
+        deploy_to_all_hosts(home, doc, rev, targets=targets)
 
 
 def cmd_apply(home: Path) -> None:
     with acquire_ctl_lock(home):
-        doc, prom_text, rev = build_apisix_artifacts(home)
-        deploy_to_all_hosts(home, doc, prom_text, rev)
+        doc, rev = build_apisix_artifacts(home)
+        deploy_to_all_hosts(home, doc, rev)
 
 
 def cmd_status(home: Path, game_filter: str | None, area_filter: str | None) -> int:
     areas = load_routes_state(home)
-    certs = load_all_certs(home)
-    doc, _prom, rev = build_apisix_artifacts(home, areas_override=areas, certs_override=certs)
+    doc, rev = build_apisix_artifacts(home, areas_override=areas)
     expected = spec_from_apisix_doc(doc)
     pending = load_deploy_state(home)
 
-    print(f"期望配置摘要: rev={rev} areas={len(areas)} certs={len(certs)}")
+    print(f"期望配置摘要: rev={rev} areas={len(areas)}")
     if pending is not None:
         print(f"[WARNING] 存在未收敛发布: target_rev={pending.get('target_rev')}")
         for hname, hinfo in (pending.get("hosts") or {}).items():
@@ -1579,12 +1055,6 @@ def cmd_status(home: Path, game_filter: str | None, area_filter: str | None) -> 
             continue
         gates_desc = ", ".join(f"{n}={a}" for n, a in sorted(item["gates"].items()))
         print(f"  - {key}: /g/{item['game']}/area_{item['area_id']}/ws -> {gates_desc}")
-
-    now = int(time.time())
-    print("TLS 证书:")
-    for c in certs:
-        rem_days = (c["not_after"] - now) // 86400
-        print(f"  - {c['id']}: snis={c['snis']} remaining_days={rem_days} sha256={c['leaf_sha256']}")
 
     if not hosts_file(home).is_file():
         print(
@@ -1601,22 +1071,13 @@ def cmd_status(home: Path, game_filter: str | None, area_filter: str | None) -> 
             got_rev = probe_target_rev(target)
             act_routes, act_upstreams = probe_control_entities(target)
             diff_err = check_spec_against_control(expected, act_routes, act_upstreams)
-            tls_err = None
-            for ssl_id, snis, exp_sha in expected.ssls:
-                for sni in snis:
-                    got_sha = probe_tls_leaf_sha256(target.tls_addr, sni)
-                    if got_sha != exp_sha:
-                        tls_err = f"ssl={ssl_id} sni={sni} expected={exp_sha} actual={got_sha}"
-                        break
-                if tls_err:
-                    break
-            if got_rev == rev and diff_err is None and tls_err is None:
+            if got_rev == rev and diff_err is None:
                 print(f"  - {target.name}: OK (rev={got_rev})")
             else:
                 all_ok = False
                 print(
                     f"  - {target.name}: MISMATCH (expected_rev={rev} actual_rev={got_rev} "
-                    f"control_err={diff_err} tls_err={tls_err})"
+                    f"control_err={diff_err})"
                 )
         except Exception as exc:
             all_ok = False
@@ -1628,7 +1089,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="apisix-ctl.sh", description="APISIX Standalone JSON 公共接入层运维工具")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_render = sub.add_parser("render", help="纯本地校验并合成 apisix.json 与 ssl_metrics.prom（首次建环境加 --init）")
+    p_render = sub.add_parser("render", help="纯本地校验并合成 apisix.json（首次建环境加 --init）")
     p_render.add_argument("--init", action="store_true", help="在空目录初始化 version 2 空名单并渲染初始文件")
     p_render.add_argument("--out-dir", default=None, help="可选输出目录（默认 <INGRESS_HOME>/live）")
 
@@ -1636,7 +1097,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("game")
     p_add.add_argument("area_id")
     p_add.add_argument("node")
-    p_add.add_argument("addr", help="接入机可达的私网字面 ip:port（拒绝 127.0.0.1/0.0.0.0/公网/域名）")
+    p_add.add_argument("addr", help="接入机可达的私网字面 ip:port（10/8、100.64/10、172.16-31/12、192.168/16）")
 
     p_move = sub.add_parser("gate-move", help="迁移同名 Gate 节点地址（一次替换并灰度分发）")
     p_move.add_argument("game")
@@ -1651,20 +1112,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("node")
     p_rm.add_argument("addr", help="当前登记私网字面 ip:port（防旧任务误删迁移后节点）")
 
-    p_ssl = sub.add_parser("ssl-set", help="校验并导入/更新 TLS 证书与私钥并灰度分发")
-    p_ssl.add_argument("ssl_id")
-    p_ssl.add_argument("cert_file")
-    p_ssl.add_argument("key_file")
-    p_ssl.add_argument("snis", help="逗号分隔的 SNI 列表")
-    p_ssl.add_argument("--render-only", action="store_true", help="仅保存证书并本地合成，不分发")
-
     sub.add_parser("apply", help="将当前期望真源分发至全部接入机并完成收敛核验")
 
     p_st = sub.add_parser("status", help="只读查看期望清单、未收敛状态与每台接入机实时状态")
     p_st.add_argument("game", nargs="?", default=None)
     p_st.add_argument("area_id", nargs="?", default=None)
-
-    sub.add_parser("check-perms", help="只读静态预检 INGRESS_HOME 与私钥权限配置（不创建目录或锁文件）")
     return p
 
 
@@ -1686,17 +1138,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "gate-remove":
             _mutate_gate_registry(home, "gate-remove", args.game, args.area_id, args.node, args.addr, None)
             return 0
-        if args.cmd == "ssl-set":
-            cmd_ssl_set(home, args.ssl_id, args.cert_file, args.key_file, args.snis, args.render_only)
-            return 0
         if args.cmd == "apply":
             cmd_apply(home)
             return 0
         if args.cmd == "status":
             return cmd_status(home, args.game, args.area_id)
-        if args.cmd == "check-perms":
-            cmd_check_perms(home)
-            return 0
         raise CtlError(f"未知命令: {args.cmd}")
     except CtlError as exc:
         print(f"错误: {exc}", file=sys.stderr)

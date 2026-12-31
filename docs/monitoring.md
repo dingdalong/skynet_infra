@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 机器 / Docker | 主机 CPU、内存、磁盘空间/IO、网络；容器 CPU、内存（对比上限）、文件系统、网络、重启次数、日志行数/秒及 Alloy 自身存活 | `prometheus/rules/host.yml` · `grafana/dashboards/host-containers.json` |
 | Skynet 运行时 | 服务存活（`skynet_service_up`）、单服务 CPU Top、消息/秒、队列积压（`mqlen`）、协程数（`tasks`）、Lua 内存、进程 RSS、命令量/错误/耗时 | `prometheus/rules/skynet.yml` · `grafana/dashboards/overview.json` · `skynet-node.json` |
-| 游戏业务与接入层 | 在线人数、活跃 WS、登录量、玩家请求 p50/p95/p99 延迟与错误、存盘队列/确定性写失败、告警统计、Gate WS 监听及 APISIX 证书到期 | `prometheus/rules/game.yml` · `grafana/dashboards/game-overview.json` |
+| 游戏业务与接入层 | 在线人数、活跃 WS、登录量、玩家请求 p50/p95/p99 延迟与错误、存盘队列/确定性写失败、告警统计、Gate WS 监听与 APISIX 流量指标 | `prometheus/rules/game.yml` · `grafana/dashboards/game-overview.json` |
 
 ---
 
@@ -20,7 +20,7 @@
   - 日常运维统一访问 Grafana 一个 Web 入口（默认首页 `/d/skynet-overview`，顶部导航串联全部 `skynet` 标签看板、告警规则/静默管理与 Loki 日志流；Loki 为纯 HTTP API，探活使用 `/ready`）。
   - Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收各宿主机 Alloy 推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载请发 `SIGHUP`），并设时间与体积双上限防写满磁盘。
   - **开发环境（[envs/monitor.env](../envs/monitor.env)）**：合并启动中心端与本机 Alloy，单机允许默认 `CENTER_BIND_HOST=127.0.0.1` 与仓内默认 `monitoring/alertmanager/alertmanager.yml`（`receiver: "null"`）。
-  - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：强制 `CENTER_BIND_HOST`（私网 IPv4）、`GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序目录时外部告警配置不受影响）。
+  - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：端口默认绑定 `0.0.0.0`（访问控制交云安全组白名单，可按需通过 `CENTER_BIND_HOST` 覆写），强制配置 `GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序目录时外部告警配置不受影响）。
 - **采集端（[stacks/monitor-agent.yaml](../stacks/monitor-agent.yaml)）**：每台跑 Docker 的宿主机（游戏机、数据库机、接入机及监控中心机自身）部署唯一一个 Grafana Alloy 容器。
   - 采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机内置 cAdvisor 可读取同机容器指标），只读挂载 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存 `remote_write` WAL 与日志读取位点），自身 HTTP 仅监听 `127.0.0.1`。
   - **正式环境（[envs/prod-monitor-agent.env](../envs/prod-monitor-agent.env)）**：强制 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与 `ALLOY_HOST_INSTANCE`，绝不回退 `127.0.0.1`。
@@ -35,16 +35,16 @@
 
 被监控容器无需在 Prometheus 维护静态目标列表，仅需声明 Docker 标签：
 
-- `skynet.metrics.port`（必填）：节点内部 HTTP admin / 指标端口（例如游戏 `gate=19201`、`game=19202`、`center=19203`、`apisix=9091`）；
+- `skynet.metrics.port`（必填）：节点内部 HTTP admin / 指标端口（例如游戏 `gate=19201`、`game=19202`、`center=19203`、`apisix=9092`）；
 - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`（`apisix` 为 `/apisix/prometheus/metrics`）；
 - `skynet.node`（可选）：节点名（游戏统一为 `<APP_NAME>-<AREA_ID>-<NODE_NAME>`）。
 
-Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
+Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签，并自动从 `<APP_NAME>-<AREA_ID>-<NODE_NAME>` 格式的 `skynet.node` 中解析出低基数 `app` 与 `area` 标签（同步作用于 Prometheus 指标、告警路由与 Loki 日志流）；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。在 Grafana 的「监控总览」「游戏总览」「Skynet 节点」看板顶部通过 `$app`、`$area` 下拉即可严格隔离单个项目或单个大区的指标、告警与日志；正式环境 Alertmanager 亦可通过 `matchers: [app="<APP_NAME>"]` 将告警路由至对应项目组群。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
 
 ### 2. 日志流与分级保留（7 天 / 90 天）
 
 - **stdout 与多行堆栈合并**：业务容器不自建日志文件，统一经 stdout 输出，由 Docker `json-file` 轮转；Alloy 对带 `skynet.metrics.port` 的容器启用 `stage.multiline` 折叠多行 Lua `stack traceback`，对 `loki.write` 配置无限退避重试（`max_backoff_retries = 0`）并配 `AlloyLogPushRetrying` 与 `AlloyLogEntriesDropped` 告警防静默丢日志。
-- **有界标签**：仅提取 `instance`（宿主机标识）、`container`、`compose_service` 与三值 `kind`（`audit` / `alert` / `log`，按行首 `[audit]` / `[alert]` 分类），严禁高基数标签。
+- **有界标签**：仅提取 `instance`（宿主机标识）、`app`、`area`（仅标准游戏容器从 `skynet.node` 解析）、`container`、`compose_service` 与三值 `kind`（`audit` / `alert` / `log`，按行首 `[audit]` / `[alert]` 分类），严禁高基数标签。
 - **分级保留**：Loki 普通日志保留 **7 天**（`168h`），审计日志 `{kind="audit"}` 经 `retention_stream` 单独保留 **90 天**（`2160h`）。
 
 ---

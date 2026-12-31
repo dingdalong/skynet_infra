@@ -166,7 +166,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "count(up{job=\"skynet\",host=~\"$host\"} == 1) or vector(0)",
+          "expr": "count(up{job=\"skynet\",app=~\"$app\",area=~\"$area\",host=~\"$host\"} == 1) or vector(0)",
           "instant": true,
           "refId": "A"
         }
@@ -201,7 +201,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "count(skynet_service_up{host=~\"$host\"} == 0) or vector(0)",
+          "expr": "count(skynet_service_up{app=~\"$app\",area=~\"$area\",host=~\"$host\"} == 0) or vector(0)",
           "instant": true,
           "refId": "A"
         }
@@ -237,7 +237,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "max(skynet_service_mqlen{host=~\"$host\"}) or vector(0)",
+          "expr": "max(skynet_service_mqlen{app=~\"$app\",area=~\"$area\",host=~\"$host\"}) or vector(0)",
           "instant": true,
           "refId": "A"
         }
@@ -395,7 +395,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "up{job=\"skynet\",host=~\"$host\"}",
+          "expr": "up{job=\"skynet\",app=~\"$app\",area=~\"$area\",host=~\"$host\"}",
           "legendFormat": "{{instance}}",
           "refId": "A"
         }
@@ -454,13 +454,13 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_node_rss_bytes{host=~\"$host\"}",
+          "expr": "skynet_node_rss_bytes{app=~\"$app\",area=~\"$area\",host=~\"$host\"}",
           "legendFormat": "{{instance}} RSS",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (instance) (skynet_service_memory_bytes{host=~\"$host\"})",
+          "expr": "sum by (instance) (skynet_service_memory_bytes{app=~\"$app\",area=~\"$area\",host=~\"$host\"})",
           "legendFormat": "{{instance}} Lua",
           "refId": "B"
         }
@@ -483,7 +483,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(10, skynet_service_mqlen{host=~\"$host\"})",
+          "expr": "topk(10, skynet_service_mqlen{app=~\"$app\",area=~\"$area\",host=~\"$host\"})",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -515,11 +515,11 @@
       "targets": [
         {
           "datasource": { "type": "loki", "uid": "loki" },
-          "expr": "{instance=~\"$host\", compose_service=~\"$compose_service\", kind=~\"$kind\"} |= \"$search\"",
+          "expr": "{instance=~\"$host\", app=~\"$app\", area=~\"$area\", container=~\"$container\", compose_service=~\"$compose_service\", kind=~\"$kind\"} |= \"$search\"",
           "refId": "A"
         }
       ],
-      "title": "容器实时日志（支持顶部按主机 / 服务 / 分类 / 关键字筛选）",
+      "title": "容器实时日志（支持顶部按主机 / 项目 / 大区 / 容器 / 服务 / 分类 / 关键字筛选）",
       "type": "logs"
     }
   ],
@@ -545,6 +545,40 @@
         "type": "query"
       },
       {
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(up{job=\"skynet\", app!=\"\"}, app)",
+        "includeAll": true,
+        "label": "App",
+        "multi": true,
+        "name": "app",
+        "query": {
+          "query": "label_values(up{job=\"skynet\", app!=\"\"}, app)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(up{job=\"skynet\", app=~\"$app\", area!=\"\"}, area)",
+        "includeAll": true,
+        "label": "Area",
+        "multi": true,
+        "name": "area",
+        "query": {
+          "query": "label_values(up{job=\"skynet\", app=~\"$app\", area!=\"\"}, area)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
         "allValue": ".+",
         "current": { "selected": true, "text": "All", "value": "$__all" },
         "datasource": { "type": "loki", "uid": "loki" },
@@ -557,6 +591,25 @@
           "label": "compose_service",
           "refId": "LokiVariableQueryEditor-VariableQuery",
           "stream": "{instance=~\"$host\"}",
+          "type": 1
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".+",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "loki", "uid": "loki" },
+        "definition": "",
+        "includeAll": true,
+        "label": "Container",
+        "multi": true,
+        "name": "container",
+        "query": {
+          "label": "container",
+          "refId": "LokiVariableQueryEditor-VariableQuery",
+          "stream": "{instance=~\"$host\", app=~\"$app\", area=~\"$area\", compose_service=~\"$compose_service\"}",
           "type": 1
         },
         "refresh": 2,

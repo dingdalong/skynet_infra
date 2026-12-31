@@ -139,6 +139,21 @@ discovery.relabel "skynet_metrics" {
     replacement   = "$1"
   }
 
+  // 从标准节点标签 <APP_NAME>-<AREA_ID>-<NODE_NAME> 提取低基数 app / area 标签，支持多项目多区监控与告警分流。
+  rule {
+    source_labels = ["node"]
+    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    target_label  = "app"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["node"]
+    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    target_label  = "area"
+    replacement   = "$2"
+  }
+
   rule {
     target_label = "host"
     replacement  = coalesce(sys.env("ALLOY_HOST_INSTANCE"), constants.hostname)
@@ -191,6 +206,20 @@ discovery.relabel "skynet_docker_logs" {
     regex         = "(.+)"
     target_label  = "compose_service"
     replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_node"]
+    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    target_label  = "app"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_node"]
+    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    target_label  = "area"
+    replacement   = "$2"
   }
 }
 

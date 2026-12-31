@@ -43,13 +43,6 @@ tests:
         values: '0+10x12'
       - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="FastReq"}'
         values: '0+10x12'
-      # 接入层 TLS 证书到期监控（eval_time=15m 时 time()=900）：30天健康 / 10天 warning / 3天 critical
-      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="ok_cert",sni="ok.game.test"}'
-        values: '2592900x16'
-      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="warn_cert",sni="warn.game.test"}'
-        values: '864900x16'
-      - series: 'ingress_ssl_cert_expiry_timestamp_seconds{instance="ingress-1/apisix_1",ssl_id="crit_cert",sni="crit.game.test"}'
-        values: '260100x16'
       # 网关 WS 监听状态：gate-down 持续 0 满 2m 触发并在 5m 恢复；gate-ok 恒 1 不触发；gate-blip 仅短暂 0（1m）不触发
       - series: 'gate_ws_listening{instance="host-a/gate-down",service=".ws_gate"}'
         values: '0 0 0 0 0 1 1'
@@ -101,28 +94,6 @@ tests:
             exp_annotations:
               summary: "玩家请求 p99 耗时过高 (host-a/game SlowReq)"
               description: "节点 host-a/game 消息 SlowReq 的 p99 延迟持续 5 分钟超过 0.5s（当前 0.995s）。"
-      - eval_time: 15m
-        alertname: IngressSslCertExpiringSoon
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              instance: ingress-1/apisix_1
-              ssl_id: warn_cert
-              sni: warn.game.test
-            exp_annotations:
-              summary: "接入层 TLS 证书即将在 15 天内过期 (warn.game.test)"
-              description: "接入节点 ingress-1/apisix_1 证书 warn_cert（SNI=warn.game.test）剩余有效期 10.0 天，请尽快通过 apisix-ctl.sh ssl-set 热更新。"
-      - eval_time: 15m
-        alertname: IngressSslCertExpiryCritical
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              instance: ingress-1/apisix_1
-              ssl_id: crit_cert
-              sni: crit.game.test
-            exp_annotations:
-              summary: "接入层 TLS 证书剩余不足 5 天或已过期 (crit.game.test)"
-              description: "接入节点 ingress-1/apisix_1 证书 crit_cert（SNI=crit.game.test）剩余有效期仅 3.0 天，请立即执行 apisix-ctl.sh ssl-set 热更新！"
       # 1m 时未满 2m 不触发
       - eval_time: 1m
         alertname: GateWebSocketNotListening

@@ -44,31 +44,6 @@ groups:
           summary: "玩家请求 p99 耗时过高 ({{ $labels.instance }} {{ $labels.msg }})"
           description: "节点 {{ $labels.instance }} 消息 {{ $labels.msg }} 的 p99 延迟持续 5 分钟超过 0.5s（当前 {{ $value | printf \"%.3f\" }}s）。"
 
-      - alert: IngressSslCertExpiringSoon
-        expr: |
-          (
-            (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 < 15
-          )
-          and
-          (
-            (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 >= 5
-          )
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "接入层 TLS 证书即将在 15 天内过期 ({{ $labels.sni }})"
-          description: "接入节点 {{ $labels.instance }} 证书 {{ $labels.ssl_id }}（SNI={{ $labels.sni }}）剩余有效期 {{ $value | printf \"%.1f\" }} 天，请尽快通过 apisix-ctl.sh ssl-set 热更新。"
-
-      - alert: IngressSslCertExpiryCritical
-        expr: (ingress_ssl_cert_expiry_timestamp_seconds - time()) / 86400 < 5
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: "接入层 TLS 证书剩余不足 5 天或已过期 ({{ $labels.sni }})"
-          description: "接入节点 {{ $labels.instance }} 证书 {{ $labels.ssl_id }}（SNI={{ $labels.sni }}）剩余有效期仅 {{ $value | printf \"%.1f\" }} 天，请立即执行 apisix-ctl.sh ssl-set 热更新！"
-
       - alert: GateWebSocketNotListening
         expr: gate_ws_listening == 0
         for: 2m

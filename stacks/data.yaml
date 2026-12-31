@@ -37,8 +37,8 @@ services:
     command:
       [
         "sh",
-        "-c",
-        "exec docker-entrypoint.sh redis-server --appendonly yes --requirepass \"$$(cat /run/secrets/redis.password)\"",
+        "-ec",
+        "pw=$$(tr -d '\\r\\n' < /run/secrets/redis.password); acl=/data/users.acl; tmp=/data/.users.acl.tmp.$$$$; umask 077; { if [ -f \"$$acl\" ]; then grep -v '^user default ' \"$$acl\" || true; fi; printf 'user default on >%s ~* &* +@all\\n' \"$$pw\"; } > \"$$tmp\"; chown redis:redis \"$$tmp\" 2>/dev/null || true; mv -f \"$$tmp\" \"$$acl\"; exec docker-entrypoint.sh redis-server --appendonly yes --aclfile \"$$acl\"",
       ]
     secrets:
       - redis.password
@@ -64,9 +64,9 @@ services:
 
 secrets:
   mongo.password:
-    file: ${SECRETS_DIR:?缺少 SECRETS_DIR}/mongo.password
+    environment: MONGO_PASSWORD
   redis.password:
-    file: ${SECRETS_DIR:?缺少 SECRETS_DIR}/redis.password
+    environment: REDIS_PASSWORD
 
 volumes:
   mongo_data:

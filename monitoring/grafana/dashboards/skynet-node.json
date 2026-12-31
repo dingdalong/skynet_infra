@@ -98,7 +98,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "up{job=\"skynet\",instance=~\"$instance\"}",
+          "expr": "up{job=\"skynet\",app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}}",
           "refId": "A"
         }
@@ -135,7 +135,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_service_up{instance=~\"$instance\"}",
+          "expr": "skynet_service_up{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -158,13 +158,13 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_node_rss_bytes{instance=~\"$instance\"}",
+          "expr": "skynet_node_rss_bytes{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} RSS",
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_node_jemalloc_bytes{instance=~\"$instance\"}",
+          "expr": "skynet_node_jemalloc_bytes{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} jemalloc",
           "refId": "B"
         }
@@ -187,7 +187,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum by (instance) (skynet_service_memory_bytes{instance=~\"$instance\"})",
+          "expr": "sum by (instance) (skynet_service_memory_bytes{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"})",
           "legendFormat": "{{instance}} Lua 总内存",
           "refId": "A"
         }
@@ -217,7 +217,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(15, rate(skynet_service_cpu_seconds_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "topk(15, rate(skynet_service_cpu_seconds_total{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -240,7 +240,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(15, rate(skynet_service_messages_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "topk(15, rate(skynet_service_messages_total{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -263,7 +263,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_service_mqlen{instance=~\"$instance\"}",
+          "expr": "skynet_service_mqlen{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -286,7 +286,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_service_tasks{instance=~\"$instance\"}",
+          "expr": "skynet_service_tasks{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -309,7 +309,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_service_memory_bytes{instance=~\"$instance\"}",
+          "expr": "skynet_service_memory_bytes{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -339,7 +339,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(20, sum by (instance, service, command) (rate(skynet_service_commands_total{instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "topk(20, sum by (instance, service, command) (rate(skynet_service_commands_total{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} {{service}}:{{command}}",
           "refId": "A"
         }
@@ -362,7 +362,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "rate(skynet_service_errors_total{instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "rate(skynet_service_errors_total{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{service}}",
           "refId": "A"
         }
@@ -385,7 +385,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "topk(20, rate(skynet_service_command_duration_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / (rate(skynet_service_commands_total{instance=~\"$instance\"}[$__rate_interval]) > 0))",
+          "expr": "topk(20, rate(skynet_service_command_duration_seconds_sum{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval]) / (rate(skynet_service_commands_total{app=~\"$app\",area=~\"$area\",instance=~\"$instance\"}[$__rate_interval]) > 0))",
           "legendFormat": "{{instance}} {{service}}:{{command}}",
           "refId": "A"
         }
@@ -403,13 +403,47 @@
         "allValue": ".*",
         "current": { "selected": true, "text": "All", "value": "$__all" },
         "datasource": { "type": "prometheus", "uid": "prometheus" },
-        "definition": "label_values(up{job=\"skynet\"}, instance)",
+        "definition": "label_values(up{job=\"skynet\", app!=\"\"}, app)",
+        "includeAll": true,
+        "label": "App",
+        "multi": true,
+        "name": "app",
+        "query": {
+          "query": "label_values(up{job=\"skynet\", app!=\"\"}, app)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(up{job=\"skynet\", app=~\"$app\", area!=\"\"}, area)",
+        "includeAll": true,
+        "label": "Area",
+        "multi": true,
+        "name": "area",
+        "query": {
+          "query": "label_values(up{job=\"skynet\", app=~\"$app\", area!=\"\"}, area)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": { "selected": true, "text": "All", "value": "$__all" },
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(up{job=\"skynet\", app=~\"$app\", area=~\"$area\"}, instance)",
         "includeAll": true,
         "label": "Node",
         "multi": true,
         "name": "instance",
         "query": {
-          "query": "label_values(up{job=\"skynet\"}, instance)",
+          "query": "label_values(up{job=\"skynet\", app=~\"$app\", area=~\"$area\"}, instance)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 2,

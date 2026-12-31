@@ -12,19 +12,19 @@
 
 | 组件 / 路径 | 职责 | Compose 项目名 |
 | --- | --- | --- |
-| [envs/data.env](envs/data.env) · [stacks/data.yaml](stacks/data.yaml) | 开发数据组：MongoDB 8.0（初始化账号 `root`）+ Redis 7.2 | `skynet-infra-dev-data` |
-| [envs/ingress.env](envs/ingress.env) · [stacks/apisix.yaml](stacks/apisix.yaml) | 开发公共接入组：APISIX 3.21.0 Standalone JSON | `skynet-infra-dev-ingress` |
+| [envs/data.env](envs/data.env) · [stacks/data.yaml](stacks/data.yaml) | 开发数据组：MongoDB 8.0（初始化账号 `root`）+ Redis 7.2（环境变量 `MONGO_PASSWORD`/`REDIS_PASSWORD`） | `skynet-infra-dev-data` |
+| [envs/ingress.env](envs/ingress.env) · [stacks/apisix.yaml](stacks/apisix.yaml) | 开发公共接入组：APISIX 3.21.0 Standalone JSON（内网 HTTP/WS `9080`，无证书管理） | `skynet-infra-dev-ingress` |
 | [envs/monitor.env](envs/monitor.env) · [stacks/monitor-center.yaml](stacks/monitor-center.yaml) + [stacks/monitor-agent.yaml](stacks/monitor-agent.yaml) | 开发监控组：Prometheus / Alertmanager / Loki / Grafana + 本机 Alloy | `skynet-infra-dev-monitor` |
-| [envs/prod-apisix.env](envs/prod-apisix.env) | 正式接入节点（每台接入机独立 `prod-apisix-<序号>.local.env`） | `skynet-infra-ingress-<STACK_ID>` |
-| [envs/prod-monitor-center.env](envs/prod-monitor-center.env) | 正式中心监控栈（强制 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 与外部 `ALERTMANAGER_CONFIG_FILE`） | `skynet-infra-monitor-center` |
+| [envs/prod-apisix.env](envs/prod-apisix.env) | 正式接入节点（默认 `0.0.0.0:9080`，公网 TLS/域名由运维 7 层 LB 终结） | `skynet-infra-ingress-<STACK_ID>` |
+| [envs/prod-monitor-center.env](envs/prod-monitor-center.env) | 正式中心监控栈（默认 `0.0.0.0` 交安全组控白名单，强制 `GRAFANA_ADMIN_PASSWORD` 与外部 `ALERTMANAGER_CONFIG_FILE`） | `skynet-infra-monitor-center` |
 | [envs/prod-monitor-agent.env](envs/prod-monitor-agent.env) | 正式宿主机唯一采集端 Alloy（强制远端推送 URL 与 `ALLOY_HOST_INSTANCE`） | `skynet-infra-monitor-agent` |
-| [ingress/apisix-ctl.sh](ingress/apisix-ctl.sh) | APISIX 路由与证书灰度维护入口（强制仓外 `INGRESS_HOME`） | — |
+| [ingress/apisix-ctl.sh](ingress/apisix-ctl.sh) | APISIX 路由灰度维护入口（强制仓外 `INGRESS_HOME`） | — |
 | [monitoring/](monitoring/) | 单层监控真源：镜像钉死清单、全部 `host`/`skynet`/`game` 告警规则与单测、4 份 Grafana 看板及离线校验 [monitoring/check.sh](monitoring/check.sh) | — |
 
 专题运维手册：
 
 - [监控栈架构、采集契约与运维指南](docs/monitoring.md)
-- [APISIX 公共接入层部署、权限与热更运维指南](docs/ingress.md)
+- [APISIX 公共接入层部署与热更运维指南](docs/ingress.md)
 - [运维仓红线与协作规范](AGENTS.md)
 
 ### 集群机器角色安装矩阵
@@ -41,7 +41,7 @@
 
 ---
 
-## 二、开发环境按需选组与安全初始化
+## 二、开发环境按需选组与初始化
 
 在固定状态目录（或本仓库目录）初始化并按需选择公共组：
 
@@ -53,56 +53,72 @@
 | 已有数据与监控 | `ingress` | 仅补 APISIX 公共接入 |
 
 ```sh
-# 0. 显式初始化配置模板与 32 字节数据库凭证（默认 --groups data，支持可选 --project-dir 分离状态目录）
-sh run.sh dev init
-# 全套共享开发示例：
-# sh run.sh --project-dir <状态目录> dev init --groups data,ingress,monitor
+# 0. 初始化配置与随机数据库凭证（默认 --groups data；自动写入 0600 的 envs/data.local.env）
+sh run.sh --project-dir <状态目录> dev init --groups data,ingress,monitor
 
-# 1. 静态预检（严格只读，含接入组私钥权限预检）
-sh run.sh dev check
+# 1. 静态预检（严格只读）
+sh run.sh --project-dir <状态目录> dev check
 
-# 2. 启动并有界等待健康（data 自动在容器内实测 MongoDB/Redis 认证并打印下游接入参考）
-sh run.sh dev up
+# 2. 启动并有界等待健康（data 自动实测认证并写出 grants/root.env；打印下游接入与监控入口）
+sh run.sh --project-dir <状态目录> dev up
 
-# 3. 查看全部已管理组状态与接入层 status 核验
-sh run.sh dev status
+# 3. 按项目/大区签发最小权限 MongoDB + Redis ACL 账号（输出单份 0600 的 grants/<APP_NAME>_<AREA_ID>.env）
+sh run.sh --project-dir <状态目录> dev grant <APP_NAME> <AREA_ID>
 
-# 4. 协调游戏依赖后按需显式停止单个组（不动其余组）
-sh run.sh dev stop monitor
+# 4. 启用 ingress 时：直接登记游戏大区 Gate（纯内网 9080，无需配置证书）
+sh run.sh --project-dir <状态目录> dev ingress gate-add <APP_NAME> <AREA_ID> gate <私网ip:port>
+
+# 5. 查看全部已管理组状态与接入层 status 核验
+sh run.sh --project-dir <状态目录> dev status
+
+# 6. 协调游戏依赖后按需显式停止单个组（不动其余组）
+sh run.sh --project-dir <状态目录> dev stop monitor
 ```
 
-> `dev init` 采用 fail-closed 状态机：已存在凭证时幂等保留；检测到历史 `skynet-infra-dev-data` 容器或卷但凭证缺失、Docker 不可用或存在空文件时一律拒绝生成，避免破坏已有数据库认证。
+### 公共组件账号、环境变量传递与多项目多大区边界
+
+> **一区一仓约定**：多个游戏项目或同一项目的多个物理大区共享本基础设施时，**每个物理大区对应 1 个独立的游戏本地仓库目录**（不在同一本地仓库里反复切换 `AREA_ID`），确保 `dev.local.env`、`PORT_FIX`、凭证、`data/` 配表热载与 `hotfix` 完全隔离。
 >
-> **停服顺序纪律**：停公共数据组优先使用 `sh run.sh dev stop data`（校验 `INFRA_GROUPS` 与状态目录归属且保留容器与数据卷，**不自动拦截运行中的游戏容器**），**切勿在依赖它的游戏节点未停止前执行 `dev stop data` 或 `run.sh data down`**——游戏 `game`/`center` 容器设置了 `stop_grace_period: 8760h` 存盘保档机制，MongoDB 不可达时会一直等待存盘排空而不强杀。
+> **全环境统一环境变量传递**：正式/测试环境由运维工具直接向进程注入环境变量（或写入 `0600` 的 `*.local.env`），本机开发由 `dev init`/`dev grant` 输出单份 `0600` 环境变量文件；Docker Compose 通过 `secrets: environment:` 将其挂载为容器内 `/run/secrets/*`，无 `secrets/` 目录且 `docker inspect` 不暴露明文密码。
+
+| 公共组件 | 账号与凭证归属 | 与下游游戏项目连接方式 |
+| --- | --- | --- |
+| **MongoDB 8.0** | 运维超级账号 `root`（`envs/data.local.env` 的 `MONGO_PASSWORD`）；业务按大区经 `dev grant <APP_NAME> <AREA_ID>` 签发独立最小权限账号 `app_<APP_NAME>_<AREA_ID>`（`authdb=admin`，仅限 `<APP_NAME>_<AREA_ID>` 库 `dbOwner`） | `dev grant` 生成单份 `<状态目录>/grants/<APP_NAME>_<AREA_ID>.env`（`0600`）；游戏仓执行 `make -C server dev-init INFRA_ENV=<该文件>` 一键回填 `dev.local.env` |
+| **Redis 7.2** | 运维账号 `default`（`envs/data.local.env` 的 `REDIS_PASSWORD`）；业务按大区经 `dev grant` 签发持久化 ACL 账号 `app_<APP_NAME>_<AREA_ID>`（`/data/users.acl`，仅限 `~<APP_NAME>_<AREA_ID>:*` 键前缀并禁 `FLUSHALL` 等危险命令） | 同上，由 `grants/<APP_NAME>_<AREA_ID>.env` 自动带入 `REDIS_USERNAME` 与独立 `REDIS_PASSWORD`（单人极简开发可直接传 `INFRA_ENV=<状态目录>/grants/root.env`） |
+| **游戏自身密钥** | `AUTH_SECRET` / `ADMIN_SECRET` 归属**每个游戏大区自身**（正式由外部 GM 平台下发并由运维注入环境变量），`skynet_infra` 绝不生成或保存 | 本机开发由游戏仓 `make -C server dev-init` 为每个大区仓库独立生成并写入 `0600` `dev.local.env`，跨区/跨项目 Admin 签名自动互拒 |
+| **APISIX 接入层** | 公网域名与 TLS/WSS 由运维 7 层 LB 终结；APISIX 仅在内网监听 `9080` 并由 `INGRESS_HOME` 仓外托管路由名单 | 开发环境统一经 `sh run.sh [--project-dir ...] dev ingress ...` 操作，通过精确路径 `/g/<APP_NAME>/area_<AREA_ID>/ws` 路由到对应大区 Gate |
+| **监控栈（Grafana）** | 管理员账号 `admin`，密码见 `GRAFANA_ADMIN_PASSWORD` | 业务容器无需任何主动配置，Alloy 自动按 `skynet.node=<APP_NAME>-<AREA_ID>-<NODE_NAME>` 提取 `app`/`area` 标签；Grafana 看板顶部通过 `$app`、`$area` 下拉隔离查看各项目与各大区的指标和日志 |
+
+> `dev init` 采用 fail-closed 状态机：已存在凭证时幂等保留；检测到历史 `skynet-infra-dev-data` 容器或卷但凭证缺失、Docker 不可用或存在空密码行时一律拒绝生成，避免破坏已有数据库认证。
+>
+> **停服顺序纪律**：停公共数据组优先使用 `sh run.sh dev stop data`（保留容器与数据卷，**不自动拦截运行中的游戏容器**），**切勿在依赖它的游戏节点未停止前停止数据组**——游戏 `game`/`center` 容器设置了 `stop_grace_period: 8760h` 存盘保档机制，MongoDB 不可达时会一直等待存盘排空而不强杀。
 
 ---
 
 ## 三、正式环境部署与升级
 
-部署目录布局与交付方式（`git checkout`、打包分发等）由运维自行决定；`run.sh` 始终从自身所在程序目录读取基础清单、Compose、规则与看板，可选通过 `--project-dir <状态目录>` 将本机配置（`*.local.env`、`alertmanager.yml` 与密钥）独立存放。
+部署目录布局与交付方式由运维自行决定；`run.sh` 始终从自身所在程序目录读取基础清单、Compose、规则与看板，可选通过 `--project-dir <状态目录>` 将本机配置独立存放；**所有生产角色均支持运维发布平台直接注入环境变量运行（无需创建 `*.local.env`），也支持通过 `init` 生成本地文件**。
 
 > 若采用压缩包方式升级，请解压到干净目录而非覆盖旧目录，避免已删除的旧告警规则或看板文件残留。
 
-所有生产角色统一遵循 **`init → 修改对应 local.env → check → up`**（不传 `--project-dir` 时默认以当前目录为状态目录）：
-
-- **监控中心机**（全环境 1 台）：`prod-monitor-center init` 会同时生成 `envs/prod-monitor-center.local.env` 与 `alertmanager.yml` 起点，修改 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 并将 `"null"` 接收器替换为真实告警通知渠道；随后按需一并部署本机 `prod-monitor-agent`：
+- **监控中心机**（全环境 1 台，默认监听 `0.0.0.0` 交安全组控制）：
   ```sh
   sh run.sh --project-dir <状态目录> prod-monitor-center init
-  # 修改 <状态目录>/envs/prod-monitor-center.local.env 与 alertmanager.yml
+  # 修改 <状态目录>/envs/prod-monitor-center.local.env 与 alertmanager.yml（或直接注入环境变量）
   sh run.sh --project-dir <状态目录> prod-monitor-center check
   sh run.sh --project-dir <状态目录> prod-monitor-center up
   ```
-- **APISIX 接入机**（全环境 2～3 台）：核对 `APISIX_NODE_NAME`、`APISIX_PROXY_BIND_HOST` 与仓外 `INGRESS_LIVE_DIR`，随后部署本机 `prod-monitor-agent`：
+- **APISIX 接入机**（全环境 2～3 台，默认监听 `0.0.0.0:9080` 交安全组仅放行 7 层 LB）：
   ```sh
   sh run.sh --project-dir <状态目录> prod-apisix-1 init
-  # 修改 <状态目录>/envs/prod-apisix-1.local.env
+  # 核对 APISIX_NODE_NAME 与仓外 INGRESS_LIVE_DIR（或直接注入环境变量）
   sh run.sh --project-dir <状态目录> prod-apisix-1 check
   sh run.sh --project-dir <状态目录> prod-apisix-1 up
   ```
-- **游戏业务机 / 自建数据库机 / 共享开发新增游戏机**（每台跑 Docker 的宿主机各 1 个，**仅装采集器**）：填写 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与唯一 `ALLOY_HOST_INSTANCE`：
+- **游戏业务机 / 自建数据库机 / 共享开发新增游戏机**（每台跑 Docker 的宿主机各 1 个，**仅装采集器**）：
   ```sh
   sh run.sh --project-dir <状态目录> prod-monitor-agent init
-  # 修改 <状态目录>/envs/prod-monitor-agent.local.env
+  # 填写 PROMETHEUS_REMOTE_WRITE_URL、LOKI_PUSH_URL 与唯一 ALLOY_HOST_INSTANCE
   sh run.sh --project-dir <状态目录> prod-monitor-agent check
   sh run.sh --project-dir <状态目录> prod-monitor-agent up
   ```

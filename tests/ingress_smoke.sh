@@ -34,32 +34,12 @@ rand_hex() {
     od -An -N 6 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-HOST_OS=$(uname -s)
-HOST_UID=$(id -u)
-HOST_GID=$(id -g)
-INGRESS_FILE_OWNER=""
-INGRESS_FILE_GROUP=""
-APISIX_GROUP_ADD="636"
-EXPECTED_JSON_MODE="600"
-if [ "$HOST_OS" = "Linux" ]; then
-    if [ "$HOST_UID" -eq 0 ]; then
-        INGRESS_FILE_OWNER="636:636"
-        EXPECTED_JSON_MODE="600"
-    else
-        INGRESS_FILE_GROUP="$HOST_GID"
-        APISIX_GROUP_ADD="$HOST_GID"
-        EXPECTED_JSON_MODE="640"
-    fi
-fi
-export INGRESS_FILE_OWNER INGRESS_FILE_GROUP APISIX_GROUP_ADD
-
 RUN_ID="sg-ingress-e2e-$(rand_hex)"
 NET_NAME="${RUN_ID}-net"
 TMP_DIR=$(mktemp -d /tmp/skynet-ingress-e2e.XXXXXX)
 INGRESS_HOME="$TMP_DIR/ingress_home"
 LIVE1_DIR="$TMP_DIR/live1"
 LIVE2_DIR="$TMP_DIR/live2"
-CERTS_WORK="$TMP_DIR/certs_work"
 SECRETS_DIR="$TMP_DIR/secrets"
 CFG_DIR="$TMP_DIR/cfg"
 DATA_DIR="$TMP_DIR/data"
@@ -95,7 +75,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$INGRESS_HOME" "$LIVE1_DIR" "$LIVE2_DIR" "$CERTS_WORK" "$SECRETS_DIR" "$CFG_DIR"
+mkdir -p "$INGRESS_HOME" "$LIVE1_DIR" "$LIVE2_DIR" "$SECRETS_DIR" "$CFG_DIR"
 chmod 0755 "$TMP_DIR" "$LIVE1_DIR" "$LIVE2_DIR" "$SECRETS_DIR" "$CFG_DIR"
 cp -R "$SKYNET_GAME_DIR/server/tests/fixtures/app/data" "$DATA_DIR"
 
@@ -117,43 +97,6 @@ EOF
 cp "$CFG_DIR/ingress_test.lua" "$CFG_DIR/gate2_override.lua"
 chmod 0644 "$CFG_DIR/ingress_test.lua" "$CFG_DIR/gate2_override.lua"
 
-SNI="game.test"
-CA_CRT="$CERTS_WORK/ca.crt"
-CA_KEY="$CERTS_WORK/ca.key"
-CERT1_CRT="$CERTS_WORK/cert1.crt"
-CERT1_KEY="$CERTS_WORK/cert1.key"
-CERT2_CRT="$CERTS_WORK/cert2.crt"
-CERT2_KEY="$CERTS_WORK/cert2.key"
-
-cat > "$CERTS_WORK/ca.ext" <<'EOF'
-[req]
-distinguished_name = dn
-x509_extensions = v3_ca
-prompt = no
-[dn]
-CN = IngressE2ECA
-[v3_ca]
-basicConstraints = critical,CA:TRUE
-keyUsage = critical,keyCertSign,cRLSign
-subjectKeyIdentifier = hash
-authorityKeyIdentifier = keyid:always,issuer
-EOF
-openssl req -x509 -newkey rsa:2048 -nodes \
-    -keyout "$CA_KEY" -out "$CA_CRT" -days 365 -config "$CERTS_WORK/ca.ext" >/dev/null 2>&1
-
-make_cert() {
-    name=$1; san=$2; out_crt=$3; out_key=$4
-    openssl ecparam -name prime256v1 -genkey -noout -out "$out_key" >/dev/null 2>&1
-    openssl req -new -key "$out_key" -out "$CERTS_WORK/$name.csr" -subj "/CN=$SNI" >/dev/null 2>&1
-    printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=%s\n' "$san" > "$CERTS_WORK/$name.ext"
-    openssl x509 -req -in "$CERTS_WORK/$name.csr" -CA "$CA_CRT" -CAkey "$CA_KEY" -CAcreateserial \
-        -out "$out_crt" -days 30 -extfile "$CERTS_WORK/$name.ext" >/dev/null 2>&1
-}
-
-make_cert cert1 "DNS:$SNI" "$CERT1_CRT" "$CERT1_KEY"
-make_cert cert2 "DNS:$SNI,DNS:*.wild.test" "$CERT2_CRT" "$CERT2_KEY"
-CERT2_SHA256=$(openssl x509 -in "$CERT2_CRT" -noout -fingerprint -sha256 | sed 's/^.*=//' | tr '[:lower:]' '[:upper:]')
-
 SUBNET_PREFIX=""
 for _ in $(seq 1 20); do
     oct2=$((16 + ($(od -An -N 1 -tu1 /dev/urandom | tr -d ' ') % 15)))
@@ -174,37 +117,10 @@ GATE1_ADDR="${GATE1_IP}:19100"
 GATE2_ADDR="${GATE2_IP}:19100"
 GATE2_MOVE_ADDR="${GATE2_MOVE_IP}:19100"
 
-echo "[Scenario 1] 空目录 render --init + 证书导入 + 权限核验 + 双 APISIX 空路由冷启..."
+echo "[Scenario 1] 空目录 render --init + 双 APISIX 纯内网 9080 冷启..."
 INGRESS_HOME="$INGRESS_HOME" sh "$CTL_SH" render --init
-INGRESS_HOME="$INGRESS_HOME" sh "$CTL_SH" ssl-set main "$CERT1_CRT" "$CERT1_KEY" "$SNI" --render-only
 INGRESS_HOME="$INGRESS_HOME" sh "$CTL_SH" render --out-dir "$LIVE1_DIR"
 INGRESS_HOME="$INGRESS_HOME" sh "$CTL_SH" render --out-dir "$LIVE2_DIR"
-
-file_mode() {
-    python3 -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$1"
-}
-actual_mode=$(file_mode "$LIVE1_DIR/apisix.json")
-if [ "$actual_mode" != "$EXPECTED_JSON_MODE" ]; then
-    printf '断言失败: apisix.json 权限期望 %s，实际 %s\n' "$EXPECTED_JSON_MODE" "$actual_mode" >&2
-    exit 1
-fi
-
-if [ "$HOST_OS" = Linux ]; then
-    PERM_TEST_DIR="$TMP_DIR/perm_640_check"
-    mkdir -p "$PERM_TEST_DIR"
-    chmod 0755 "$PERM_TEST_DIR"
-    INGRESS_HOME="$INGRESS_HOME" INGRESS_FILE_OWNER="" INGRESS_FILE_GROUP="$HOST_GID" APISIX_GROUP_ADD="$HOST_GID" \
-        sh "$CTL_SH" render --out-dir "$PERM_TEST_DIR" >/dev/null
-    perm640_mode=$(file_mode "$PERM_TEST_DIR/apisix.json")
-    if [ "$perm640_mode" != "640" ]; then
-        printf '断言失败: 属组模式 apisix.json 权限期望 640，实际 %s\n' "$perm640_mode" >&2
-        exit 1
-    fi
-    docker run --rm --group-add "$HOST_GID" \
-        -v "$PERM_TEST_DIR:/opt/apisix-live:ro" \
-        --entrypoint /bin/sh "$APISIX_IMAGE" -c 'head -c 1 /opt/apisix-live/apisix.json >/dev/null'
-    rm -rf "$PERM_TEST_DIR"
-fi
 
 docker run -d --name "$MONGO_C" --network "$NET_NAME" --network-alias mongo \
     -e MONGO_INITDB_ROOT_USERNAME=root -e "MONGO_INITDB_ROOT_PASSWORD=$MONGO_PW" \
@@ -323,8 +239,7 @@ wait_gate_ws_listening "$GATE1_C"
 wait_gate_ws_listening "$GATE2_C"
 
 docker run -d --name "$APISIX1_C" --network "$NET_NAME" \
-    --group-add "$APISIX_GROUP_ADD" \
-    -p 127.0.0.1:0:9443 \
+    -p 127.0.0.1:0:9080 \
     --entrypoint /bin/sh \
     -v "$INGRESS_DIR/config.yaml:/usr/local/apisix/conf/config.yaml:ro" \
     -v "$INGRESS_DIR/entrypoint.sh:/opt/apisix-entrypoint.sh:ro" \
@@ -332,8 +247,7 @@ docker run -d --name "$APISIX1_C" --network "$NET_NAME" \
     "$APISIX_IMAGE" /opt/apisix-entrypoint.sh >/dev/null
 
 docker run -d --name "$APISIX2_C" --network "$NET_NAME" \
-    --group-add "$APISIX_GROUP_ADD" \
-    -p 127.0.0.1:0:9443 \
+    -p 127.0.0.1:0:9080 \
     --entrypoint /bin/sh \
     -v "$INGRESS_DIR/config.yaml:/usr/local/apisix/conf/config.yaml:ro" \
     -v "$INGRESS_DIR/entrypoint.sh:/opt/apisix-entrypoint.sh:ro" \
@@ -343,7 +257,7 @@ docker run -d --name "$APISIX2_C" --network "$NET_NAME" \
 wait_apisix_ready() {
     cname=$1
     for _ in $(seq 1 40); do
-        if docker exec "$cname" /bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/9091 && printf 'GET /apisix/prometheus/metrics HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '" >/dev/null 2>&1; then
+        if docker exec "$cname" /bin/bash -c "exec 3<>/dev/tcp/127.0.0.1/9092 && printf 'GET /apisix/prometheus/metrics HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '" >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.5
@@ -354,44 +268,40 @@ wait_apisix_ready() {
 wait_apisix_ready "$APISIX1_C"
 wait_apisix_ready "$APISIX2_C"
 
-APISIX1_PORT=$(docker port "$APISIX1_C" 9443/tcp | head -n 1 | sed 's/^.*://')
-APISIX2_PORT=$(docker port "$APISIX2_C" 9443/tcp | head -n 1 | sed 's/^.*://')
+APISIX1_PORT=$(docker port "$APISIX1_C" 9080/tcp | head -n 1 | sed 's/^.*://')
+APISIX2_PORT=$(docker port "$APISIX2_C" 9080/tcp | head -n 1 | sed 's/^.*://')
 GATE1_DIRECT_PORT=$(docker port "$GATE1_C" 19100/tcp | head -n 1 | sed 's/^.*://')
 CENTER_ADMIN_PORT=$(docker port "$CENTER_C" 19203/tcp | head -n 1 | sed 's/^.*://')
 APISIX1_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$APISIX1_C")
 
 cat > "$INGRESS_HOME/state/hosts.list" <<EOF
-local name=apisix-1 live=$LIVE1_DIR container=$APISIX1_C tls=127.0.0.1:$APISIX1_PORT
-local name=apisix-2 live=$LIVE2_DIR container=$APISIX2_C tls=127.0.0.1:$APISIX2_PORT
+local name=apisix-1 live=$LIVE1_DIR container=$APISIX1_C
+local name=apisix-2 live=$LIVE2_DIR container=$APISIX2_C
 EOF
 
-INGRESS_HOME="$INGRESS_HOME" INGRESS_SSL_CAFILE="$CA_CRT" sh "$CTL_SH" status
-echo "  OK: 空名单冷启动、0600/0640 挂载可读性与 status 全量核验通过"
+INGRESS_HOME="$INGRESS_HOME" sh "$CTL_SH" status
+echo "  OK: 空名单冷启动与 status 全量核验通过"
 
 PROBE_CFG="$TMP_DIR/probe_cfg.json"
 python3 - "$PROBE_CFG" \
-    "$CTL_SH" "$CA_CRT" "$APISIX1_PORT" "$APISIX2_PORT" \
+    "$CTL_SH" "$APISIX1_PORT" "$APISIX2_PORT" \
     "$APISIX1_C" "$APISIX2_C" "$APISIX1_IP" "$GAME_C" "$GATE1_C" "$GATE2_C" \
     "$GATE1_ADDR" "$GATE2_ADDR" "$GATE2_MOVE_IP" "$GATE2_MOVE_ADDR" "$GATE1_DIRECT_PORT" \
     "$MONGO_C" "$MONGO_PW" "$REDIS_C" "$REDIS_PW" \
-    "$CENTER_ADMIN_PORT" "$ADMIN_SECRET" "$SNI" "$INGRESS_HOME" "$LIVE1_DIR" \
-    "$CERT2_CRT" "$CERT2_KEY" "$CERT2_SHA256" \
+    "$CENTER_ADMIN_PORT" "$ADMIN_SECRET" "$INGRESS_HOME" "$LIVE1_DIR" \
     "$INGRESS_DIR/config.yaml" "$INGRESS_DIR/entrypoint.sh" "$APISIX_IMAGE" \
-    "$CFG_DIR" "$SECRETS_DIR" "$NET_NAME" "$GATE_IMAGE" \
-    "$APISIX_GROUP_ADD" "$EXPECTED_JSON_MODE" <<'PY'
+    "$CFG_DIR" "$SECRETS_DIR" "$NET_NAME" "$GATE_IMAGE" <<'PY'
 import json, sys
 from pathlib import Path
 keys = [
-    "ctl_sh", "ca_crt", "apisix1_port", "apisix2_port",
+    "ctl_sh", "apisix1_port", "apisix2_port",
     "apisix1_container", "apisix2_container", "apisix1_ip", "game_container",
     "gate1_container", "gate2_container",
     "gate1_addr", "gate2_addr", "gate2_move_ip", "gate2_move_addr", "gate1_direct_port",
     "mongo_container", "mongo_pw", "redis_container", "redis_pw",
-    "center_admin_port", "admin_secret", "sni", "ingress_home", "live1_dir",
-    "cert2_crt", "cert2_key", "cert2_sha256",
+    "center_admin_port", "admin_secret", "ingress_home", "live1_dir",
     "config_yaml", "entrypoint_sh", "apisix_image",
     "cfg_dir", "secrets_dir", "net_name", "gate_image",
-    "apisix_group_add", "expected_json_mode",
 ]
 Path(sys.argv[1]).write_text(json.dumps(dict(zip(keys, sys.argv[2:])), indent=2), encoding="utf-8")
 PY

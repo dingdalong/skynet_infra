@@ -1,6 +1,8 @@
 # 本机配置与运行期密钥严禁入仓（APISIX 运行目录由 apisix-ctl 强制限定在仓外）
 dev.local.env
+alertmanager.yml
 envs/*.local.env
+grants/
 secrets/*
 !secrets/.gitkeep
 build/

@@ -120,12 +120,22 @@ for path in sorted(dash_dir.glob("*.json")):
 
     if path.name == "game-overview.json":
         vars_by_name = {v["name"]: v for v in data.get("templating", {}).get("list", [])}
-        assert "container" in vars_by_name, "game-overview.json 缺少 $container 模板变量"
+        for req_var in ("app", "area", "container"):
+            assert req_var in vars_by_name, f"game-overview.json 缺少 ${req_var} 模板变量"
         assert vars_by_name["container"]["datasource"]["uid"] == "loki"
         logs_panels = [p for p in panels if p.get("type") == "logs"]
         assert len(logs_panels) == 1
         expr = logs_panels[0]["targets"][0]["expr"]
-        assert 'container=~"$container"' in expr, f"Loki 日志查询未接入 $container: {expr}"
+        for needle in ('app=~"$app"', 'area=~"$area"', 'container=~"$container"'):
+            assert needle in expr, f"game-overview.json Loki 日志查询未接入 {needle}: {expr}"
+    elif path.name == "overview.json":
+        vars_by_name = {v["name"]: v for v in data.get("templating", {}).get("list", [])}
+        for req_var in ("app", "area", "container"):
+            assert req_var in vars_by_name, f"overview.json 缺少 ${req_var} 模板变量"
+    elif path.name == "skynet-node.json":
+        vars_by_name = {v["name"]: v for v in data.get("templating", {}).get("list", [])}
+        for req_var in ("app", "area", "instance"):
+            assert req_var in vars_by_name, f"skynet-node.json 缺少 ${req_var} 模板变量"
     checked += 1
 
 assert checked == 4, f"期望 4 份监控看板，实际={checked}"

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0
+
+- **7 层 LB + 无证书 APISIX 9080 减法改造**：公网域名与 HTTPS/WSS 证书统一由运维 7 层 LB 终结，APISIX 仅在内网监听明文 HTTP/WS `9080`；彻底移除 `9443`、`ssl-set`、`certs/`、`ssl_metrics.prom`、证书到期告警、`9091` Lua 合并代理及 `UID 636 / 0600 / 0640` 权限判断；`ingress/config.yaml` 静态设置 `real_ip_from: ["0.0.0.0/0"]` + `real_ip_recursive: "off"` 跨云零配置透传真实玩家 IP，并以 `vars: [["realip_remote_addr", "==", "127.0.0.1"]]` 锁定 `/_ingress/rev` 防外部伪造；Alloy 直接抓取 `9092/apisix/prometheus/metrics`。
+- **全环境统一环境变量凭证与最小权限账号签发**：`stacks/data.yaml` 切换为 Docker Compose `secrets: environment:`（`MONGO_PASSWORD` / `REDIS_PASSWORD`），移除 `SECRETS_DIR` 与 Linux UID 999 权限校验；`dev init` 直接生成 `0600` 的 `envs/data.local.env`，新增 `dev grant <APP_NAME> <AREA_ID>` 签发 MongoDB 单库 `dbOwner` + Redis 7.2 持久化 ACL（`/data/users.acl`）并输出单份 `0600` `grants/<APP_NAME>_<AREA_ID>.env`，新增 `dev ingress <cmd...>` 快捷封装。
+- **云内网安全组绑定放开与多项目监控隔离**：生产 `prod-apisix` 与 `prod-monitor-center` 默认监听 `0.0.0.0`（访问控制交云安全组白名单），放行云内网 `100.64.0.0/10`，仍严禁映射 `9090/9091/9092/9180`；Alloy 自动从 `skynet.node` 提取低基数 `app` / `area` 标签（Prometheus + Loki），3 份 Grafana 看板新增 `$app` / `$area` 级联筛选；`tools/check_infra.py` 统一接管 `run.sh` 渲染校验，消除重复 AWK YAML 解析。
+
 ## v0.2.0
 
 - **生产单角色幂等 `init` 与集群机器角色矩阵**：为 `prod-monitor-center`、`prod-apisix-<序号>`、`prod-monitor-agent` 统一提供幂等 `init` 子命令（`init → 改 local.env → check → up`），补齐集群机器角色安装矩阵与回归测试，移除部署文档硬编码版本号并新增禁止擅自升级已部署版本红线。
