@@ -38,8 +38,8 @@ APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥�
 2. 将 `<INGRESS_HOME>/live/` 分发至目标接入机的 `INGRESS_LIVE_DIR`（保证 uid 636 可读且权限为 `0600`/`0640`）。
 3. 在接入机通过版本化程序目录与固定状态目录启动 `prod-apisix-<序号>`：
    ```sh
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
    ```
 4. 在维护机配置 `<INGRESS_HOME>/state/hosts.list`，执行 `apisix-ctl.sh status` 全量核验通过后再将接入机加入 CLB。
 

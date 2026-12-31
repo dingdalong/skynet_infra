@@ -65,12 +65,14 @@ sh run.sh dev stop monitor
 
 1. **按版本归档交付程序包**：
    ```sh
-   git archive --format=tar.gz --prefix=skynet_infra-v0.1.0/ v0.1.0 -o skynet_infra-v0.1.0.tar.gz
+   # 首次部署可先取最新正式发布 Tag（排除预发布后缀）；升级时显式指定目标 <TAG>
+   TAG=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+   git archive --format=tar.gz --prefix="skynet_infra-${TAG}/" "$TAG" -o "skynet_infra-${TAG}.tar.gz"
    ```
-2. **解压到独立版本目录（升级时解压到新版本目录如 `skynet_infra-v0.2.0/`，绝不覆盖旧目录，彻底杜绝已删规则文件残留）**：
+2. **解压到独立版本目录（升级时解压到新版本目录如 `skynet_infra-<新TAG>/`，绝不覆盖旧目录，彻底杜绝已删规则文件残留）**：
    ```sh
    mkdir -p /data/apps/skynet_infra_state/envs
-   tar -xzf skynet_infra-v0.1.0.tar.gz -C /data/apps
+   tar -xzf skynet_infra-<TAG>.tar.gz -C /data/apps
    ```
 3. **在固定状态目录维护本机覆盖与外部告警配置**：
    - `envs/prod-apisix-1.local.env`（参考 [envs/prod-apisix.local.env.example](envs/prod-apisix.local.env.example)）
@@ -78,12 +80,12 @@ sh run.sh dev stop monitor
    - `envs/prod-monitor-agent.local.env`（参考 [envs/prod-monitor-agent.local.env.example](envs/prod-monitor-agent.local.env.example)）
 4. **通过新版本程序目录的 `run.sh` 驱动固定状态目录**（`run.sh` 始终从 `$INFRA_ROOT` 读取基础清单/Compose/规则/看板，仅从 `--project-dir` 读取 `*.local.env` 与密钥，且 Compose `working_dir` 始终稳定指向固定状态目录）：
    ```sh
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center check
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center up
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent check
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent up
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
-   sh /data/apps/skynet_infra-v0.1.0/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center check
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center up
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent check
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent up
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
    ```
 
 ---

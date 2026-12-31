@@ -9,6 +9,7 @@
 - **单清单与开发组归属保护**：`run.sh` 单清单入口除纯本地只读命令（`config`/`version`）外默认一律对 Compose 项目名强制执行 `working_dir` 归属校验（Docker 查询失败即 fail-closed 拒绝），且对全部建容器命令（`up`/`create`/`run`）强制先执行完整配置与端口红线预检，防止跨目录误接管或借 `create` + `start` 绕过校验。
 - **生产监控必填项**：`envs/prod-monitor-agent.env` 必须显式配置 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与 `ALLOY_HOST_INSTANCE`（绝不默认回退 `127.0.0.1`）；`envs/prod-monitor-center.env` 必须显式配置 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（禁止指向仓内默认 `receiver: "null"` 配置）。
 - **`INFRA_ROOT` 挂载与无残留升级**：Compose 文件中全部程序侧只读挂载必须使用 `${INFRA_ROOT:?}` 绝对路径，确保配合外部 `--project-dir` 状态目录与版本化只读程序目录运行时挂载源始终指向当前版本目录；严禁覆盖解压旧版本程序目录。
+- **严禁擅自升级已部署版本**：线上与共享开发机运行中的 `skynet_infra-<TAG>` 版本目录由用户/运维主动决定升级时机，未经明确要求 Agent 不得擅自拉取新 Tag 或切换运行中版本目录。
 - **`dev init` fail-closed**：`run.sh dev init` 仅管理 `mongo.password` / `redis.password`（绝不生成游戏 `auth.secret` / `admin.secret`），遇已有容器/数据卷缺失凭证、Docker 不可用、空文件或 MongoDB 8.0（UID 999）不可读一律失败退出。
 
 ## 验收门禁
