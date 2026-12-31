@@ -97,7 +97,7 @@ trap 'exit 143' TERM
 
 mkdir -p "$INGRESS_HOME" "$LIVE1_DIR" "$LIVE2_DIR" "$CERTS_WORK" "$SECRETS_DIR" "$CFG_DIR"
 chmod 0755 "$TMP_DIR" "$LIVE1_DIR" "$LIVE2_DIR" "$SECRETS_DIR" "$CFG_DIR"
-cp -R "$SKYNET_GAME_DIR/examples/starter/data" "$DATA_DIR"
+cp -R "$SKYNET_GAME_DIR/server/tests/fixtures/app/data" "$DATA_DIR"
 
 MONGO_PW="ingress-mongo-pw-$(rand_hex)"
 REDIS_PW="ingress-redis-pw-$(rand_hex)"

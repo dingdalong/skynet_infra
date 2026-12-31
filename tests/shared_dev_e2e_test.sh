@@ -261,7 +261,7 @@ setup_workspace() {
     marker=$4
     enable_gm=${5:-0}
 
-    cp -R "$SKYNET_GAME_DIR/examples/starter/." "$ws_dir/"
+    cp -R "$SKYNET_GAME_DIR/server/tests/fixtures/app/." "$ws_dir/"
     printf 'APP_NAME=%s\n' "$app_name" > "$ws_dir/server/deploy/project.env"
     sed "s/Demo Alpha/$marker/" "$ws_dir/data/demo.lua" > "$ws_dir/data/demo.lua.tmp"
     mv "$ws_dir/data/demo.lua.tmp" "$ws_dir/data/demo.lua"

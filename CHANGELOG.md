@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.0
+
+- **生产单角色幂等 `init` 与集群机器角色矩阵**：为 `prod-monitor-center`、`prod-apisix-<序号>`、`prod-monitor-agent` 统一提供幂等 `init` 子命令（`init → 改 local.env → check → up`），补齐集群机器角色安装矩阵与回归测试，移除部署文档硬编码版本号并新增禁止擅自升级已部署版本红线。
+- **适配 `skynet_game v0.3.0` 夹具路径与四仓导航**：同步 `tests/ingress_smoke.sh` 与 `tests/shared_dev_e2e_test.sh` 读取 `$SKYNET_GAME_DIR/server/tests/fixtures/app/`，在 `README.md` 顶部补充四仓职责导航（新建游戏仓唯一入口为 `skynet_app`）。
+
 ## v0.1.2
 
 - **单清单归属与建容器预检收口**：`run.sh` 单清单模式改为除纯本地只读命令（`config` / `version`）外默认全部执行 Compose 项目 `working_dir` 归属校验（覆盖 `pause` / `unpause` / `run` / `exec` 等全部透传子命令，Docker 查询失败 fail-closed）；同时将 `create` / `run` 纳入 `check_single_env` 强制预检，阻断借 `create` + `start` 绕过端口与配置红线。

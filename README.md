@@ -1,6 +1,12 @@
 # `skynet_infra` 公共基础设施仓库
 
-`skynet_infra` 是零子模块、独立版本化的全环境公共基础设施与监控唯一真源，仅通过稳定的运行时契约（MongoDB / Redis、WebSocket 路径 `/g/<APP_NAME>/area_<AREA_ID>/ws`、`/metrics` 与容器标签）与 `skynet_game` 下游游戏仓解耦交互。
+`skynet_infra` 是零子模块、独立版本化的全环境公共基础设施与监控唯一真源，仅通过稳定的运行时契约（MongoDB / Redis、WebSocket 路径 `/g/<APP_NAME>/area_<AREA_ID>/ws`、`/metrics` 与容器标签）与游戏服务端仓库解耦交互。
+
+> **四仓职责导航**：
+> - **`skynet_base`**：跨项目通用 Skynet + Lua 5.5 运行时底座（只读 Submodule，由 `skynet_game` 挂载）
+> - **`skynet_game`**：纯游戏服务端引擎框架（只读 Submodule，由各游戏仓挂载于 `server/skynet_game/`）
+> - **`skynet_app`**：下游游戏业务仓唯一官方 GitHub Template（新建游戏项目入口，点击 `Use this template` 开箱起步）
+> - **`skynet_infra`（本仓）**：全环境公共数据库、APISIX 接入层、三层监控栈与集群机器角色部署唯一真源
 
 ## 一、目录与清单导航
 
