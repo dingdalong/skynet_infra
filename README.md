@@ -21,6 +21,18 @@
 - [APISIX 公共接入层部署、权限与热更运维指南](docs/ingress.md)
 - [运维仓红线与协作规范](AGENTS.md)
 
+### 集群机器角色安装矩阵
+
+> 按「**全环境装 1 套**」与「**每台宿主机装 1 个采集器**」严格分工，严禁在游戏业务机上误装中心监控或公共数据库：
+
+| 机器角色 | 数量 | 应安装的 `skynet_infra` 角色 | 不应安装 |
+| --- | --- | --- | --- |
+| **监控中心机** | 全环境 1 台 | `prod-monitor-center` + 本机 `prod-monitor-agent` | 游戏节点、公共数据库 |
+| **APISIX 接入机** | 全环境 2～3 台 | `prod-apisix-<序号>` + 本机 `prod-monitor-agent` | 中心监控、公共数据库 |
+| **游戏业务机** | 按需多台 | **仅装 `prod-monitor-agent`**（其余跑游戏三节点） | 中心监控、APISIX、公共数据库 |
+| **数据库（MongoDB / Redis）** | 全环境 1 套 | 云数据库不装任何 `skynet_infra` 组件；自建独立数据库宿主机**仅装 `prod-monitor-agent`** | 中心监控、APISIX、游戏节点 |
+| **多机共享开发 / 测试环境** | 主公共机 1 台 + 游戏机多台 | 主公共机运行 `dev init --groups data,ingress,monitor`；其余新增开发游戏机**只需运行 `prod-monitor-agent init/check/up`** 指向主公共机 | 新增游戏机不得重复运行 `dev init`/`dev up` 启公共设施 |
+
 ---
 
 ## 二、开发环境按需选组与安全初始化
@@ -74,19 +86,28 @@ sh run.sh dev stop monitor
    mkdir -p /data/apps/skynet_infra_state/envs
    tar -xzf skynet_infra-<TAG>.tar.gz -C /data/apps
    ```
-3. **在固定状态目录维护本机覆盖与外部告警配置**：
-   - `envs/prod-apisix-1.local.env`（参考 [envs/prod-apisix.local.env.example](envs/prod-apisix.local.env.example)）
-   - `envs/prod-monitor-center.local.env` 与外部真实告警路由 `alertmanager.yml`（参考 [envs/prod-monitor-center.local.env.example](envs/prod-monitor-center.local.env.example)）
-   - `envs/prod-monitor-agent.local.env`（参考 [envs/prod-monitor-agent.local.env.example](envs/prod-monitor-agent.local.env.example)）
-4. **通过新版本程序目录的 `run.sh` 驱动固定状态目录**（`run.sh` 始终从 `$INFRA_ROOT` 读取基础清单/Compose/规则/看板，仅从 `--project-dir` 读取 `*.local.env` 与密钥，且 Compose `working_dir` 始终稳定指向固定状态目录）：
-   ```sh
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center check
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center up
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent check
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent up
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
-   ```
+3. **按机器角色在固定状态目录执行幂等 `init` 生成本机配置模板，修改后 `check` → `up`**（所有生产角色统一遵循 `init → 修改对应 local.env → check → up`；`run.sh` 始终从 `$INFRA_ROOT` 读取基础清单/Compose/规则/看板，仅从 `--project-dir` 读取 `*.local.env`、`alertmanager.yml` 与密钥，且 Compose `working_dir` 始终稳定指向固定状态目录）：
+   - **监控中心机**（全环境 1 台）：`prod-monitor-center init` 会同时在状态目录生成 `envs/prod-monitor-center.local.env`（自动指向 `<状态目录>/alertmanager.yml`）与仓外 `alertmanager.yml` 起点，修改 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 并将 `"null"` 接收器替换为真实告警通知渠道；随后按需一并部署本机 `prod-monitor-agent`：
+     ```sh
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center init
+     # 修改 /data/apps/skynet_infra_state/envs/prod-monitor-center.local.env 与 alertmanager.yml
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center check
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center up
+     ```
+   - **APISIX 接入机**（全环境 2～3 台）：核对 `APISIX_NODE_NAME`、`APISIX_PROXY_BIND_HOST` 与仓外 `INGRESS_LIVE_DIR`，随后部署本机 `prod-monitor-agent`：
+     ```sh
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 init
+     # 修改 /data/apps/skynet_infra_state/envs/prod-apisix-1.local.env
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
+     ```
+   - **游戏业务机 / 自建数据库机 / 共享开发新增游戏机**（每台跑 Docker 的宿主机各 1 个，**仅装采集器**）：填写 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与唯一 `ALLOY_HOST_INSTANCE`：
+     ```sh
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent init
+     # 修改 /data/apps/skynet_infra_state/envs/prod-monitor-agent.local.env
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent check
+     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent up
+     ```
 
 ---
 

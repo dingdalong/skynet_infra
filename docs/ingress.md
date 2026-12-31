@@ -36,8 +36,10 @@ APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥�
    INGRESS_HOME=/data/apps/ingress INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh render
    ```
 2. 将 `<INGRESS_HOME>/live/` 分发至目标接入机的 `INGRESS_LIVE_DIR`（保证 uid 636 可读且权限为 `0600`/`0640`）。
-3. 在接入机通过版本化程序目录与固定状态目录启动 `prod-apisix-<序号>`：
+3. 在接入机通过版本化程序目录与固定状态目录初始化、修改配置并启动 `prod-apisix-<序号>`：
    ```sh
+   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 init
+   # 修改 /data/apps/skynet_infra_state/envs/prod-apisix-1.local.env 后核验并启动
    sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
    sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
    ```

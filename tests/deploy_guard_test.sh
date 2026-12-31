@@ -616,4 +616,142 @@ PY
     done
 done
 
-printf 'skynet_infra 6 清单命名/端口红线、单清单归属保护、生产监控强制项、镜像钉死、绝对路径、离线导出 fail-closed 与 dev init 状态机验收通过\n'
+# 11. 生产角色单清单 init 验收（全新创建、重复幂等不覆盖、符号链接/非普通文件拦截、开发组拒绝提示与并发安全）
+# 11a. data / ingress / monitor 调用单清单 init 必须报错并引导改用 dev init --groups，且不创建目录
+for dev_grp in data ingress monitor; do
+    NO_CREATE_DIR="$TMP_ROOT/no_create_${dev_grp}"
+    err_out=$(sh "$RO_PROG/run.sh" --project-dir "$NO_CREATE_DIR" "$dev_grp" init 2>&1 || true)
+    assert_fail "$dev_grp init 必须被拒绝" \
+        sh "$RO_PROG/run.sh" --project-dir "$NO_CREATE_DIR" "$dev_grp" init
+    printf '%s\n' "$err_out" | grep -Fq "dev init --groups $dev_grp"
+    [ ! -e "$NO_CREATE_DIR" ]
+done
+
+# 非法角色名与附加参数拒绝且不创建目录；非 init 命令遇不存在状态目录继续报错
+for bad_case in "prod-monitor-agent-2:init" "prod-monitor-center-2:init" "prod-apisix-1-bad:init" "prod-monitor-agent:check"; do
+    b_env=${bad_case%%:*}
+    b_cmd=${bad_case#*:}
+    NO_CREATE_BAD="$TMP_ROOT/no_create_${b_env}_${b_cmd}"
+    assert_fail "$b_env $b_cmd 必须拒绝" \
+        sh "$RO_PROG/run.sh" --project-dir "$NO_CREATE_BAD" "$b_env" "$b_cmd"
+    [ ! -e "$NO_CREATE_BAD" ]
+done
+assert_fail "prod-monitor-agent init 传多余参数必须拒绝" \
+    sh "$RO_PROG/run.sh" --project-dir "$TMP_ROOT/no_create_extra" prod-monitor-agent init --extra
+[ ! -e "$TMP_ROOT/no_create_extra" ]
+
+# 11b. 全新创建 3 个生产角色状态目录（从只读程序目录驱动），核对文件集合、提示文案与 check 直接可用
+PROD_AGENT_STATE="$TMP_ROOT/prod_agent_init"
+agent_init_out=$(sh "$RO_PROG/run.sh" --project-dir "$PROD_AGENT_STATE" prod-monitor-agent init)
+printf '%s\n' "$agent_init_out" | grep -Fq '[INIT]'
+printf '%s\n' "$agent_init_out" | grep -Fq 'PROMETHEUS_REMOTE_WRITE_URL'
+printf '%s\n' "$agent_init_out" | grep -Fq 'LOKI_PUSH_URL'
+printf '%s\n' "$agent_init_out" | grep -Fq 'ALLOY_HOST_INSTANCE'
+cmp -s "$INFRA_ROOT/envs/prod-monitor-agent.local.env.example" "$PROD_AGENT_STATE/envs/prod-monitor-agent.local.env"
+[ ! -e "$PROD_AGENT_STATE/dev.local.env" ]
+[ ! -e "$PROD_AGENT_STATE/alertmanager.yml" ]
+[ ! -e "$PROD_AGENT_STATE/secrets" ]
+sh "$RO_PROG/run.sh" --project-dir "$PROD_AGENT_STATE" prod-monitor-agent check >/dev/null
+
+PROD_CENTER_STATE="$TMP_ROOT/prod_center_init"
+center_init_out=$(sh "$RO_PROG/run.sh" --project-dir "$PROD_CENTER_STATE" prod-monitor-center init)
+printf '%s\n' "$center_init_out" | grep -Fq '[INIT]'
+printf '%s\n' "$center_init_out" | grep -Fq 'CENTER_BIND_HOST'
+printf '%s\n' "$center_init_out" | grep -Fq 'GRAFANA_ADMIN_PASSWORD'
+printf '%s\n' "$center_init_out" | grep -Fq '"null"'
+cmp -s "$INFRA_ROOT/monitoring/alertmanager/alertmanager.yml" "$PROD_CENTER_STATE/alertmanager.yml"
+grep -qx "ALERTMANAGER_CONFIG_FILE=$PROD_CENTER_STATE/alertmanager.yml" "$PROD_CENTER_STATE/envs/prod-monitor-center.local.env"
+[ ! -e "$PROD_CENTER_STATE/dev.local.env" ]
+sh "$RO_PROG/run.sh" --project-dir "$PROD_CENTER_STATE" prod-monitor-center check >/dev/null
+
+PROD_APISIX_STATE="$TMP_ROOT/prod_apisix_init"
+apisix_init_out=$(sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 init)
+printf '%s\n' "$apisix_init_out" | grep -Fq '[INIT]'
+printf '%s\n' "$apisix_init_out" | grep -Fq 'APISIX_NODE_NAME'
+printf '%s\n' "$apisix_init_out" | grep -Fq 'APISIX_PROXY_BIND_HOST'
+printf '%s\n' "$apisix_init_out" | grep -Fq 'INGRESS_LIVE_DIR'
+cmp -s "$INFRA_ROOT/envs/prod-apisix.local.env.example" "$PROD_APISIX_STATE/envs/prod-apisix-1.local.env"
+[ ! -e "$PROD_APISIX_STATE/dev.local.env" ]
+[ ! -e "$PROD_APISIX_STATE/alertmanager.yml" ]
+sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 check >/dev/null
+
+# 11c. 重复执行 init 幂等（[KEEP]，保留用户修改内容与 mtime，绝不覆写）
+printf '# custom-agent\n' >> "$PROD_AGENT_STATE/envs/prod-monitor-agent.local.env"
+printf '# custom-center\n' >> "$PROD_CENTER_STATE/envs/prod-monitor-center.local.env"
+printf '# custom-am\n' >> "$PROD_CENTER_STATE/alertmanager.yml"
+printf '# custom-apisix\n' >> "$PROD_APISIX_STATE/envs/prod-apisix-1.local.env"
+PROD_META_1=$(python3 - \
+    "$PROD_AGENT_STATE/envs/prod-monitor-agent.local.env" \
+    "$PROD_CENTER_STATE/envs/prod-monitor-center.local.env" \
+    "$PROD_CENTER_STATE/alertmanager.yml" \
+    "$PROD_APISIX_STATE/envs/prod-apisix-1.local.env" <<'PY'
+import hashlib, os, sys
+for p in sys.argv[1:]:
+    st = os.stat(p)
+    print(f"{p}|{st.st_mtime_ns}|{hashlib.sha256(open(p, 'rb').read()).hexdigest()}")
+PY
+)
+sleep 1
+sh "$RO_PROG/run.sh" --project-dir "$PROD_AGENT_STATE" prod-monitor-agent init | grep -Fq '[KEEP]'
+sh "$RO_PROG/run.sh" --project-dir "$PROD_CENTER_STATE" prod-monitor-center init | grep -Fq '[KEEP]'
+sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 init | grep -Fq '[KEEP]'
+PROD_META_2=$(python3 - \
+    "$PROD_AGENT_STATE/envs/prod-monitor-agent.local.env" \
+    "$PROD_CENTER_STATE/envs/prod-monitor-center.local.env" \
+    "$PROD_CENTER_STATE/alertmanager.yml" \
+    "$PROD_APISIX_STATE/envs/prod-apisix-1.local.env" <<'PY'
+import hashlib, os, sys
+for p in sys.argv[1:]:
+    st = os.stat(p)
+    print(f"{p}|{st.st_mtime_ns}|{hashlib.sha256(open(p, 'rb').read()).hexdigest()}")
+PY
+)
+[ "$PROD_META_1" = "$PROD_META_2" ]
+
+# 11d. 符号链接（含悬空软链）与非普通文件拦截，且 fail-closed 不留半成品
+SYM_TARGET="$TMP_ROOT/sym_target.txt"
+printf 'real-file\n' > "$SYM_TARGET"
+
+SYM_AGENT="$TMP_ROOT/sym_agent"
+mkdir -p "$SYM_AGENT/envs"
+ln -s "$SYM_TARGET" "$SYM_AGENT/envs/prod-monitor-agent.local.env"
+assert_fail "prod-monitor-agent init 必须拒绝符号链接 local.env" \
+    sh "$RO_PROG/run.sh" --project-dir "$SYM_AGENT" prod-monitor-agent init
+
+SYM_APISIX="$TMP_ROOT/sym_apisix"
+mkdir -p "$SYM_APISIX/envs"
+ln -s "$TMP_ROOT/dangling_target" "$SYM_APISIX/envs/prod-apisix-2.local.env"
+assert_fail "prod-apisix-2 init 必须拒绝悬空符号链接 local.env" \
+    sh "$RO_PROG/run.sh" --project-dir "$SYM_APISIX" prod-apisix-2 init
+
+SYM_CENTER="$TMP_ROOT/sym_center"
+mkdir -p "$SYM_CENTER"
+ln -s "$SYM_TARGET" "$SYM_CENTER/alertmanager.yml"
+assert_fail "prod-monitor-center init 遇符号链接 alertmanager.yml 必须失败且不生成 local.env" \
+    sh "$RO_PROG/run.sh" --project-dir "$SYM_CENTER" prod-monitor-center init
+[ ! -e "$SYM_CENTER/envs/prod-monitor-center.local.env" ]
+
+SYM_ENVS_DIR="$TMP_ROOT/sym_envs_dir"
+mkdir -p "$SYM_ENVS_DIR" "$TMP_ROOT/real_envs_dir"
+ln -s "$TMP_ROOT/real_envs_dir" "$SYM_ENVS_DIR/envs"
+assert_fail "envs 目录为符号链接时 prod-monitor-agent init 必须拒绝" \
+    sh "$RO_PROG/run.sh" --project-dir "$SYM_ENVS_DIR" prod-monitor-agent init
+
+DIR_COLLIDE="$TMP_ROOT/dir_collide"
+mkdir -p "$DIR_COLLIDE/alertmanager.yml"
+assert_fail "alertmanager.yml 为目录时 prod-monitor-center init 必须拒绝" \
+    sh "$RO_PROG/run.sh" --project-dir "$DIR_COLLIDE" prod-monitor-center init
+[ ! -e "$DIR_COLLIDE/envs/prod-monitor-center.local.env" ]
+
+# 并发 prod-monitor-center init 互不冲突
+PROD_CONC="$TMP_ROOT/prod_conc"
+(sh "$RO_PROG/run.sh" --project-dir "$PROD_CONC" prod-monitor-center init >/dev/null) &
+cp1=$!
+(sh "$RO_PROG/run.sh" --project-dir "$PROD_CONC" prod-monitor-center init >/dev/null) &
+cp2=$!
+wait "$cp1"
+wait "$cp2"
+[ -s "$PROD_CONC/alertmanager.yml" ]
+[ -s "$PROD_CONC/envs/prod-monitor-center.local.env" ]
+
+printf 'skynet_infra 6 清单命名/端口红线、单清单归属保护、生产监控强制项、镜像钉死、绝对路径、离线导出 fail-closed、dev init 与生产角色 init 状态机验收通过\n'

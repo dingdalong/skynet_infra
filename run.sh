@@ -8,6 +8,7 @@
 #     sh run.sh [--project-dir <状态目录>] dev status
 #     sh run.sh [--project-dir <状态目录>] dev stop <data|ingress|monitor>
 #   单清单直接操作（data / ingress / monitor / prod-apisix[-<序号>] / prod-monitor-center / prod-monitor-agent）：
+#     sh run.sh [--project-dir <状态目录>] <prod-monitor-center|prod-monitor-agent|prod-apisix[-<序号>]> init
 #     sh run.sh [--project-dir <状态目录>] <环境> <check|up|stop|down|config|任意 docker compose 子命令> [参数...]
 set -eu
 
@@ -21,6 +22,7 @@ CTL_SH="$INFRA_ROOT/ingress/apisix-ctl.sh"
 usage() {
     printf '用法:\n' >&2
     printf '  sh run.sh [--project-dir <状态目录>] dev <init [--groups <data[,ingress][,monitor]>]|check|up|status|stop <group>>\n' >&2
+    printf '  sh run.sh [--project-dir <状态目录>] <prod-monitor-center|prod-monitor-agent|prod-apisix[-<序号>]> init\n' >&2
     printf '  sh run.sh [--project-dir <状态目录>] <环境> <check|up|stop|down|config|任意 docker compose 子命令> [参数...]\n' >&2
     printf '可选单清单环境: %s\n' \
         "$(ls "$INFRA_ROOT/envs" | sed -n '/\.local\.env/d; s/\.env$//p' | tr '\n' ' ')" >&2
@@ -103,6 +105,211 @@ require_abs_path() {
     esac
 }
 
+write_atomic_noclobber() {
+    src_tmp=$1
+    dst_path=$2
+    python3 - "$src_tmp" "$dst_path" <<'PY'
+import errno, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+try:
+    os.link(src, dst)
+except OSError as exc:
+    if exc.errno == errno.EEXIST:
+        sys.stderr.write(f"错误: 目标文件已存在（并发冲突），拒绝覆盖: {dst}\n")
+        sys.exit(1)
+    raise
+finally:
+    try:
+        os.unlink(src)
+    except FileNotFoundError:
+        pass
+PY
+}
+
+check_regular_or_missing() {
+    target_path=$1
+    label=$2
+    if [ -L "$target_path" ]; then
+        printf '错误: %s 不允许是符号链接: %s\n' "$label" "$target_path" >&2
+        exit 1
+    fi
+    if [ -e "$target_path" ] && [ ! -f "$target_path" ]; then
+        printf '错误: %s 不是普通文件: %s\n' "$label" "$target_path" >&2
+        exit 1
+    fi
+}
+
+run_prod_init_locked() {
+    env=$1
+    role=$2
+
+    envs_dir="$PROJECT_DIR/envs"
+    if [ -L "$envs_dir" ]; then
+        printf '错误: envs 目录不允许是符号链接: %s\n' "$envs_dir" >&2
+        exit 1
+    fi
+    if [ -e "$envs_dir" ] && [ ! -d "$envs_dir" ]; then
+        printf '错误: envs 路径不是目录: %s\n' "$envs_dir" >&2
+        exit 1
+    fi
+
+    local_f="$envs_dir/$env.local.env"
+    am_file="$PROJECT_DIR/alertmanager.yml"
+
+    # 先校验全部目标路径，再执行任何目录/文件写入（fail-closed，避免半成品）。
+    check_regular_or_missing "$local_f" "$env.local.env"
+    if [ "$role" = "prod-monitor-center" ]; then
+        check_regular_or_missing "$am_file" "alertmanager.yml"
+        default_am_dir="$INFRA_ROOT/monitoring/alertmanager"
+        am_parent=$(CDPATH= cd -P "$(dirname "$am_file")" && pwd)
+        if [ "$am_parent" = "$default_am_dir" ]; then
+            printf '错误: prod-monitor-center 状态目录禁止指向仓内默认 Alertmanager 配置目录: %s\n' "$am_parent" >&2
+            exit 1
+        fi
+    fi
+
+    mkdir -p "$envs_dir"
+
+    case "$role" in
+        prod-monitor-agent)
+            if [ ! -f "$local_f" ]; then
+                tmp_lf="$envs_dir/.$env.local.env.tmp.$$"
+                cat "$INFRA_ROOT/envs/prod-monitor-agent.local.env.example" > "$tmp_lf"
+                write_atomic_noclobber "$tmp_lf" "$local_f"
+                printf '  [INIT] 已创建采集端配置模板: %s\n' "$local_f"
+            else
+                printf '  [KEEP] 保留已有采集端配置: %s\n' "$local_f"
+            fi
+            printf '生产角色 %s 初始化完成（状态目录=%s）\n' "$env" "$PROJECT_DIR"
+            printf '下一步: 请修改 %s，填写必填项 PROMETHEUS_REMOTE_WRITE_URL、LOKI_PUSH_URL、ALLOY_HOST_INSTANCE 后执行 check / up。\n' "$local_f"
+            ;;
+        prod-monitor-center)
+            if [ ! -f "$am_file" ]; then
+                tmp_am="$PROJECT_DIR/.alertmanager.yml.tmp.$$"
+                cat "$INFRA_ROOT/monitoring/alertmanager/alertmanager.yml" > "$tmp_am"
+                chmod 0644 "$tmp_am"
+                write_atomic_noclobber "$tmp_am" "$am_file"
+                printf '  [INIT] 已创建仓外 Alertmanager 配置起点: %s\n' "$am_file"
+            else
+                printf '  [KEEP] 保留已有 Alertmanager 配置: %s\n' "$am_file"
+            fi
+            if [ ! -f "$local_f" ]; then
+                tmp_lf="$envs_dir/.$env.local.env.tmp.$$"
+                python3 - "$INFRA_ROOT/envs/prod-monitor-center.local.env.example" "$tmp_lf" "$am_file" <<'PY'
+import sys
+src, dst, am_path = sys.argv[1], sys.argv[2], sys.argv[3]
+out_lines = []
+replaced = False
+with open(src, "r", encoding="utf-8") as fh:
+    for line in fh:
+        if line.startswith("ALERTMANAGER_CONFIG_FILE="):
+            out_lines.append(f"ALERTMANAGER_CONFIG_FILE={am_path}\n")
+            replaced = True
+        else:
+            out_lines.append(line)
+if not replaced:
+    out_lines.append(f"ALERTMANAGER_CONFIG_FILE={am_path}\n")
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.writelines(out_lines)
+PY
+                write_atomic_noclobber "$tmp_lf" "$local_f"
+                printf '  [INIT] 已创建中心监控配置模板: %s (ALERTMANAGER_CONFIG_FILE=%s)\n' "$local_f" "$am_file"
+            else
+                printf '  [KEEP] 保留已有中心监控配置: %s\n' "$local_f"
+            fi
+            printf '生产角色 %s 初始化完成（状态目录=%s）\n' "$env" "$PROJECT_DIR"
+            printf '下一步: 请修改 %s 中的 CENTER_BIND_HOST 与 GRAFANA_ADMIN_PASSWORD，并将 %s 中的 "null" 接收器替换为真实告警通知渠道后再执行 check / up。\n' \
+                "$local_f" "$am_file"
+            ;;
+        prod-apisix)
+            if [ ! -f "$local_f" ]; then
+                tmp_lf="$envs_dir/.$env.local.env.tmp.$$"
+                cat "$INFRA_ROOT/envs/prod-apisix.local.env.example" > "$tmp_lf"
+                write_atomic_noclobber "$tmp_lf" "$local_f"
+                printf '  [INIT] 已创建接入节点配置模板: %s\n' "$local_f"
+            else
+                printf '  [KEEP] 保留已有接入节点配置: %s\n' "$local_f"
+            fi
+            printf '生产角色 %s 初始化完成（状态目录=%s）\n' "$env" "$PROJECT_DIR"
+            printf '下一步: 请核对 %s 中的 APISIX_NODE_NAME、APISIX_PROXY_BIND_HOST 与 INGRESS_LIVE_DIR（须仓外绝对路径且 uid 636 可读）后再执行 check / up。\n' "$local_f"
+            ;;
+    esac
+}
+
+prod_init_cmd() {
+    env=$1
+    shift
+
+    if [ $# -gt 0 ]; then
+        printf '错误: %s init 不支持附加参数: %s\n' "$env" "$*" >&2
+        exit 1
+    fi
+
+    role=""
+    case "$env" in
+        data|ingress|monitor)
+            printf '错误: 开发公共组 %s 不支持单清单 init，请改用: sh run.sh [--project-dir <状态目录>] dev init --groups %s\n' \
+                "$env" "$env" >&2
+            exit 1
+            ;;
+        prod-monitor-center)
+            role="prod-monitor-center"
+            ;;
+        prod-monitor-agent)
+            role="prod-monitor-agent"
+            ;;
+        prod-apisix)
+            role="prod-apisix"
+            ;;
+        prod-apisix-*)
+            suffix=${env#prod-apisix-}
+            case "$suffix" in
+                ''|*[!0-9]*)
+                    printf '错误: prod-apisix 序号必须为非空数字（如 prod-apisix-1），当前值: %s\n' "$env" >&2
+                    exit 1
+                    ;;
+            esac
+            role="prod-apisix"
+            ;;
+        *)
+            printf '错误: %s 不支持单清单 init（仅支持 prod-monitor-center、prod-monitor-agent、prod-apisix[-<序号>]；开发组请使用 dev init --groups ...）\n' \
+                "$env" >&2
+            exit 1
+            ;;
+    esac
+
+    if { [ -e "$RAW_PROJECT_DIR" ] || [ -L "$RAW_PROJECT_DIR" ]; } && [ ! -d "$RAW_PROJECT_DIR" ]; then
+        printf '错误: 状态路径不是目录: %s\n' "$RAW_PROJECT_DIR" >&2
+        exit 1
+    fi
+    if [ ! -d "$RAW_PROJECT_DIR" ]; then
+        mkdir -p "$RAW_PROJECT_DIR"
+    fi
+    PROJECT_DIR=$(CDPATH= cd -P "$RAW_PROJECT_DIR" && pwd)
+
+    if [ "${_SKYNET_INFRA_PROD_INIT_LOCKED:-0}" = "1" ]; then
+        run_prod_init_locked "$env" "$role"
+        return 0
+    fi
+
+    exec python3 - "$PROJECT_DIR" "$0" "$env" <<'PY'
+import fcntl, hashlib, os, subprocess, sys
+
+project_dir, script_path, env_name = sys.argv[1], sys.argv[2], sys.argv[3]
+digest = hashlib.sha256(os.path.realpath(project_dir).encode("utf-8")).hexdigest()[:16]
+lock_path = f"/tmp/skynet-infra-init-{digest}.lock"
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    env = os.environ.copy()
+    env["_SKYNET_INFRA_PROD_INIT_LOCKED"] = "1"
+    res = subprocess.run(["sh", script_path, "--project-dir", project_dir, env_name, "init"], env=env)
+    sys.exit(res.returncode)
+finally:
+    os.close(fd)
+PY
+}
+
 # ==============================================================================
 # 一、单清单模式（data / ingress / monitor / prod-apisix[-N] / prod-monitor-center / prod-monitor-agent）
 # ==============================================================================
@@ -110,6 +317,11 @@ run_single_env() {
     env=$1
     subcmd=$2
     shift 2
+
+    if [ "$subcmd" = "init" ]; then
+        prod_init_cmd "$env" "$@"
+        return 0
+    fi
 
     if [ ! -d "$RAW_PROJECT_DIR" ]; then
         printf '状态目录不存在: %s\n' "$RAW_PROJECT_DIR" >&2
@@ -695,27 +907,6 @@ query_data_history_strict() {
     DATA_HIST_VOLUMES=$(printf '%s\n%s\n' "$hist_labeled_vols" "$hist_named_vols" | sed '/^$/d' | sort -u)
 }
 
-write_atomic_noclobber() {
-    src_tmp=$1
-    dst_path=$2
-    python3 - "$src_tmp" "$dst_path" <<'PY'
-import errno, os, sys
-src, dst = sys.argv[1], sys.argv[2]
-try:
-    os.link(src, dst)
-except OSError as exc:
-    if exc.errno == errno.EEXIST:
-        sys.stderr.write(f"错误: 目标文件已存在（并发冲突），拒绝覆盖: {dst}\n")
-        sys.exit(1)
-    raise
-finally:
-    try:
-        os.unlink(src)
-    except FileNotFoundError:
-        pass
-PY
-}
-
 generate_secret_file() {
     sec_dir=$1
     sec_name=$2
@@ -856,7 +1047,7 @@ run_init_locked() {
         local_f="$PROJECT_DIR/envs/$grp.local.env"
         if [ ! -f "$local_f" ]; then
             tmp_lf="$PROJECT_DIR/envs/.$grp.local.env.tmp.$$"
-            cp "$INFRA_ROOT/envs/$grp.local.env.example" "$tmp_lf"
+            cat "$INFRA_ROOT/envs/$grp.local.env.example" > "$tmp_lf"
             write_atomic_noclobber "$tmp_lf" "$local_f"
             printf '  [INIT] 已创建组配置模板: %s\n' "$local_f"
         else
