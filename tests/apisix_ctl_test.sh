@@ -396,6 +396,52 @@ def main() -> None:
             assert "禁止指向程序仓库目录内" in res_in_repo.stderr
             assert not in_repo_home.exists()
 
+            # 相对路径 INGRESS_HOME 必须拒绝（消除 --project-dir 与 CWD 解析分歧）
+            rel_env = dict(env, INGRESS_HOME="relative_ingress_home")
+            res_rel = run_ctl(rel_env, "render", "--init", expect_ok=False)
+            assert "绝对路径" in res_rel.stderr
+
+            # 软链绕过守卫：INGRESS_HOME 在仓外，但 certs 或 certs/<ssl_id> 软链指回程序仓内必须被 ssl-set 拒绝且零私钥落盘
+            symlink_home = Path(tmp) / "symlink_home"
+            symlink_home.mkdir()
+            symlink_env = dict(env, INGRESS_HOME=str(symlink_home))
+            run_ctl(symlink_env, "render", "--init")
+            leaked_certs = INFRA_ROOT / "ingress" / f".tmp_leaked_certs_{os.getpid()}"
+            leaked_certs.mkdir(parents=True, exist_ok=True)
+            try:
+                os.symlink(str(leaked_certs), str(symlink_home / "certs"))
+                res_sym = run_ctl(
+                    symlink_env,
+                    "ssl-set",
+                    "main",
+                    str(rsa_crt),
+                    str(rsa_key),
+                    "game.test",
+                    "--render-only",
+                    expect_ok=False,
+                )
+                assert "禁止指向程序仓库目录内" in res_sym.stderr
+                assert list(leaked_certs.rglob("*")) == [], f"私钥不应写入程序仓: {list(leaked_certs.rglob('*'))}"
+
+                # certs 为正常目录，但 certs/<ssl_id> 软链指向程序仓内同样必须拒绝
+                (symlink_home / "certs").unlink()
+                (symlink_home / "certs").mkdir()
+                os.symlink(str(leaked_certs), str(symlink_home / "certs" / "main"))
+                res_sym2 = run_ctl(
+                    symlink_env,
+                    "ssl-set",
+                    "main",
+                    str(rsa_crt),
+                    str(rsa_key),
+                    "game.test",
+                    "--render-only",
+                    expect_ok=False,
+                )
+                assert "禁止指向程序仓库目录内" in res_sym2.stderr
+                assert list(leaked_certs.rglob("*")) == [], f"私钥不应写入程序仓: {list(leaked_certs.rglob('*'))}"
+            finally:
+                shutil.rmtree(leaked_certs, ignore_errors=True)
+
             run_ctl(env, "render", expect_ok=False)
             run_ctl(env, "status", expect_ok=False)
             run_ctl(env, "gate-add", "demo", "1", "gate", "10.0.1.11:19101", expect_ok=False)

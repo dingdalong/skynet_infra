@@ -66,6 +66,7 @@ test-ingress:
 
 test-shared-dev:
 	@sh -eu -c ' \
+		unset PROMETHEUS_IMAGE ALERTMANAGER_IMAGE ALLOY_IMAGE LOKI_IMAGE GRAFANA_IMAGE; \
 		. ./monitoring/images.env; \
 		ensure_img() { \
 			img=$$1; \
@@ -87,52 +88,11 @@ test-shared-dev:
 	'
 	@sh tests/shared_dev_e2e_test.sh
 
-define EXPORT_IMAGES_CMD
-	sh -eu -c ' \
-		output=$$1; shift; \
-		plat="$${EXPORT_PLATFORM:-}"; \
-		for img in "$$@"; do \
-			cur_plat=$$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$$img" 2>/dev/null || true); \
-			if [ -z "$$cur_plat" ] || { [ -n "$$plat" ] && [ "$$cur_plat" != "$$plat" ]; }; then \
-				if [ "$${OFFLINE:-0}" = "1" ] || [ "$${OFFLINE:-0}" = "true" ]; then \
-					printf "缺少待导出的镜像：%s（平台=%s）\n" "$$img" "$${plat:-host}" >&2; \
-					exit 1; \
-				fi; \
-				if [ -n "$$plat" ]; then docker pull --platform "$$plat" "$$img"; else docker pull "$$img"; fi; \
-			fi; \
-		done; \
-		mkdir -p "$$(dirname "$$output")"; \
-		tmp_out="$${output}.tmp.$$$$"; \
-		trap '\''rm -f "$$tmp_out"'\'' EXIT INT TERM; \
-		case "$$output" in \
-			*.gz) docker save "$$@" | gzip -c > "$$tmp_out" ;; \
-			*) docker save -o "$$tmp_out" "$$@" ;; \
-		esac; \
-		mv "$$tmp_out" "$$output"; \
-		trap - EXIT INT TERM; \
-		manifest="$${output}.manifest.txt"; \
-		{ \
-			printf "created_at=%s\n" "$$(date -u "+%Y-%m-%dT%H:%M:%SZ")"; \
-			printf "export_platform=%s\n" "$${plat:-host}"; \
-			for img in "$$@"; do \
-				p=$$(docker image inspect --format "{{.Os}}/{{.Architecture}}" "$$img"); \
-				id=$$(docker image inspect --format "{{.Id}}" "$$img"); \
-				printf "image=%s platform=%s id=%s\n" "$$img" "$$p" "$$id"; \
-			done; \
-		} > "$$manifest"; \
-		printf "已导出离线镜像包：%s\n清单文件：%s\n" "$$output" "$$manifest" \
-	' _
-endef
-
 export-data:
-	@$(EXPORT_IMAGES_CMD) "$(DATA_ARCHIVE)" "$(MONGO_IMAGE)" "$(REDIS_IMAGE)"
+	@sh tools/export_images.sh "$(DATA_ARCHIVE)" "$(MONGO_IMAGE)" "$(REDIS_IMAGE)"
 
 export-ingress:
-	@$(EXPORT_IMAGES_CMD) "$(INGRESS_ARCHIVE)" "$(APISIX_IMAGE)"
+	@sh tools/export_images.sh "$(INGRESS_ARCHIVE)" "$(APISIX_IMAGE)"
 
 export-monitoring:
-	@sh -eu -c ' \
-		. ./monitoring/images.env; \
-		$(EXPORT_IMAGES_CMD) "$(MONITORING_ARCHIVE)" \
-			"$$PROMETHEUS_IMAGE" "$$ALERTMANAGER_IMAGE" "$$ALLOY_IMAGE" "$$LOKI_IMAGE" "$$GRAFANA_IMAGE" \
-	'
+	@sh tools/export_images.sh --monitoring "$(MONITORING_ARCHIVE)"

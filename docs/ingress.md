@@ -15,7 +15,7 @@
 
 ## 二、UID 636、私钥权限（`0600` / `0640`）与仓外隔离
 
-APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥，**严格执行 `0600` 或 `0640`（无 `0644` 兜底）**，且 `apisix-ctl.sh` 与 `run.sh` 强制拦截任何指向程序仓库目录内的 `INGRESS_HOME`、`--out-dir`、`INGRESS_LIVE_DIR` 或本地 `live` 目录：
+APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥，**严格执行 `0600` 或 `0640`（无 `0644` 兜底）**；`INGRESS_HOME` 与 `INGRESS_LIVE_DIR` 必须为**绝对路径**，且 `apisix-ctl.sh` 与 `run.sh` 强制拦截任何指向程序仓库目录内（含符号链接目标）的 `INGRESS_HOME`、`certs/`、`state/`、`live/`、`--out-dir`、`INGRESS_LIVE_DIR` 或本地 `live` 目录：
 
 | 运行环境 | 推荐权限参数 | 最终文件权限 |
 | --- | --- | --- |

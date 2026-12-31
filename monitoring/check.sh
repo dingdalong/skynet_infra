@@ -8,6 +8,7 @@ mon_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 infra_root=$(CDPATH= cd -P "$mon_dir/.." && pwd)
 run_sh="$infra_root/run.sh"
 
+unset PROMETHEUS_IMAGE ALERTMANAGER_IMAGE ALLOY_IMAGE LOKI_IMAGE GRAFANA_IMAGE
 # shellcheck source=images.env
 . "$mon_dir/images.env"
 

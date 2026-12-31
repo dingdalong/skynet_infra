@@ -95,19 +95,24 @@ def resolve_ingress_home() -> Path:
         raise CtlError(
             "必须显式设置环境变量 INGRESS_HOME（指向本环境唯一公共接入目录），禁止回落到当前仓库 .local"
         )
-    return reject_repo_path(Path(env_home), "INGRESS_HOME")
+    p = Path(env_home)
+    if not p.is_absolute():
+        raise CtlError(
+            f"INGRESS_HOME 必须为绝对路径（避免与 --project-dir 相对路径解析不一致）: {env_home}"
+        )
+    return reject_repo_path(p, "INGRESS_HOME")
 
 
 def state_dir(home: Path) -> Path:
-    return home / "state"
+    return reject_repo_path(home / "state", "state 目录")
 
 
 def certs_dir(home: Path) -> Path:
-    return home / "certs"
+    return reject_repo_path(home / "certs", "certs 目录")
 
 
 def live_dir(home: Path) -> Path:
-    return home / "live"
+    return reject_repo_path(home / "live", "live 目录")
 
 
 def routes_file(home: Path) -> Path:
@@ -262,6 +267,8 @@ def atomic_write_text(
     min_mtime_gt: int | None = None,
 ) -> None:
     """使用 tempfile.mkstemp（初始即 0600）原子写入文件，避免短暂全员可读窗口。"""
+    reject_repo_path(path.parent, "目标目录")
+    reject_repo_path(path, "目标文件")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -592,6 +599,7 @@ def load_all_certs(home: Path) -> list[dict[str, Any]]:
     for sub in sorted(cdir.iterdir()):
         if not sub.is_dir() or sub.name.startswith("."):
             continue
+        reject_repo_path(sub, f"证书目录 {sub.name}")
         ssl_id = validate_ssl_id(sub.name)
         meta_path = sub / "meta.json"
         cert_path = sub / "cert.pem"
@@ -1503,9 +1511,13 @@ def cmd_ssl_set(
             }
             save_deploy_state(home, {"target_rev": rev, "updated_at": int(time.time()), "hosts": pending_hosts})
 
-        dst_dir = certs_dir(home) / ssl_id
+        certs_root = reject_repo_path(certs_dir(home), "证书根目录")
+        dst_dir = reject_repo_path(certs_root / ssl_id, f"证书目录 {ssl_id}")
+        reject_repo_path(dst_dir / "key.pem", f"证书私钥 {ssl_id}")
+        reject_repo_path(dst_dir / "cert.pem", f"证书文件 {ssl_id}")
+        reject_repo_path(dst_dir / "meta.json", f"证书元数据 {ssl_id}")
         dst_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(certs_dir(home), 0o700)
+        os.chmod(certs_root, 0o700)
         os.chmod(dst_dir, 0o700)
         atomic_write_text(dst_dir / "cert.pem", cert_pem, 0o644)
         atomic_write_text(dst_dir / "key.pem", key_pem, 0o600)

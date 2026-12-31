@@ -62,6 +62,47 @@ read_env_value() {
     ' "$file"
 }
 
+# 强制校验 Compose 项目归属（fail-closed：Docker 查询失败或项目由其他状态目录管理一律拒绝）
+check_project_ownership() {
+    proj=$1
+    expected_dir=$2
+    if ! command -v docker >/dev/null 2>&1; then
+        printf '错误: 找不到 docker 命令，无法校验项目 %s 的归属目录\n' "$proj" >&2
+        exit 1
+    fi
+    if ! raw_wds=$(docker ps -a --filter "label=com.docker.compose.project=$proj" \
+        --format '{{.Label "com.docker.compose.project.working_dir"}}'); then
+        printf '错误: 查询 Docker 容器归属失败（project=%s），为防误接管拒绝继续操作\n' "$proj" >&2
+        exit 1
+    fi
+    if [ -n "$raw_wds" ]; then
+        old_ifs=$IFS
+        IFS='
+'
+        for wd in $raw_wds; do
+            IFS=$old_ifs
+            if [ -n "$wd" ] && [ "$wd" != "$expected_dir" ]; then
+                printf '错误: 项目 %s 已由其他状态目录管理（%s），当前目录（%s）拒绝接管\n' \
+                    "$proj" "$wd" "$expected_dir" >&2
+                exit 1
+            fi
+        done
+        IFS=$old_ifs
+    fi
+}
+
+require_abs_path() {
+    val=$1
+    label=$2
+    case "$val" in
+        /*) return 0 ;;
+        *)
+            printf '错误: %s 必须为绝对路径（不能使用相对路径），当前值: %s\n' "$label" "${val:-<empty>}" >&2
+            exit 1
+            ;;
+    esac
+}
+
 # ==============================================================================
 # 一、单清单模式（data / ingress / monitor / prod-apisix[-N] / prod-monitor-center / prod-monitor-agent）
 # ==============================================================================
@@ -150,6 +191,14 @@ run_single_env() {
         fi
     done
     IFS=$old_ifs
+
+    # 涉及监控栈时，清掉宿主机 5 个监控镜像环境变量，确保 monitoring/images.env 钉死版本不可被宿主机覆写。
+    if [ "$USE_MONITOR_IMAGES" -eq 1 ] && [ -f "$INFRA_ROOT/monitoring/images.env" ]; then
+        while IFS='=' read -r key _ || [ -n "$key" ]; do
+            case "$key" in ''|'#'*|*[!A-Za-z0-9_]*) continue ;; esac
+            unset "$key"
+        done < "$INFRA_ROOT/monitoring/images.env"
+    fi
 
     check_compose_args() {
         for arg in "$@"; do
@@ -384,8 +433,16 @@ if src_path == default_am or default_am.parent == src_path.parent:
 ' "$INFRA_ROOT"
         fi
 
-        # 接入层 live 目录禁止落在程序仓库目录内（防含私钥的 apisix.json 误入 Git）。
+        # 接入层路径必须为绝对路径且 live 目录禁止落在程序仓库目录内（消除 --project-dir 与 CWD 相对路径解析分歧，防含私钥的 apisix.json 误入 Git）。
         if [ "$manifest_base" = "ingress" ] || [ "$manifest_base" = "prod-apisix" ]; then
+            env_dump=$(run_compose "$COMPOSE_PROJECT" config --environment)
+            if [ "$manifest_base" = "ingress" ]; then
+                raw_ing_home=$(printf '%s\n' "$env_dump" | sed -n 's/^INGRESS_HOME=//p' | tail -n 1 | tr -d '\r')
+                require_abs_path "$raw_ing_home" "INGRESS_HOME"
+            else
+                raw_live_dir=$(printf '%s\n' "$env_dump" | sed -n 's/^INGRESS_LIVE_DIR=//p' | tail -n 1 | tr -d '\r')
+                require_abs_path "$raw_live_dir" "INGRESS_LIVE_DIR"
+            fi
             rendered_json=$(run_compose "$COMPOSE_PROJECT" config --format json)
             printf '%s\n' "$rendered_json" | python3 -c '
 import json
@@ -412,12 +469,19 @@ for vol in ap.get("volumes") or []:
     case "$subcmd" in
         check)
             check_compose_args "$@"
+            check_project_ownership "$COMPOSE_PROJECT" "$PROJECT_DIR"
             check_single_env
             ;;
         up)
             check_compose_args "$@"
+            check_project_ownership "$COMPOSE_PROJECT" "$PROJECT_DIR"
             check_single_env
             run_compose "$COMPOSE_PROJECT" up -d --remove-orphans "$@"
+            ;;
+        stop|down|create|start|restart|rm|kill)
+            check_compose_args "$@"
+            check_project_ownership "$COMPOSE_PROJECT" "$PROJECT_DIR"
+            run_compose "$COMPOSE_PROJECT" "$subcmd" "$@"
             ;;
         *)
             check_compose_args "$@"
@@ -901,22 +965,7 @@ raw_groups=$(read_env_value "$DEV_LOCAL" "INFRA_GROUPS")
 parse_groups "$raw_groups" "$DEV_LOCAL"
 
 check_group_ownership() {
-    grp=$1
-    proj=$(group_project_name "$grp")
-    if ! command -v docker >/dev/null 2>&1; then
-        return 0
-    fi
-    existing_wds=$(docker ps -a --filter "label=com.docker.compose.project=$proj" \
-        --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u || true)
-    if [ -n "$existing_wds" ]; then
-        for wd in $existing_wds; do
-            if [ -n "$wd" ] && [ "$wd" != "$PROJECT_DIR" ]; then
-                printf '错误: 项目 %s 已由其他状态目录管理（%s），当前目录（%s）拒绝接管\n' \
-                    "$proj" "$wd" "$PROJECT_DIR" >&2
-                exit 1
-            fi
-        done
-    fi
+    check_project_ownership "$(group_project_name "$1")" "$PROJECT_DIR"
 }
 
 ingress_ctl() {
@@ -930,6 +979,7 @@ ingress_ctl() {
         printf '%s 缺少 INGRESS_HOME\n' "$ing_local" >&2
         exit 1
     fi
+    require_abs_path "$ing_home" "INGRESS_HOME"
     INGRESS_HOME="$ing_home" \
     INGRESS_FILE_OWNER="$ing_owner" \
     INGRESS_FILE_GROUP="$ing_group" \
@@ -1081,6 +1131,7 @@ print_downstream_hints() {
 prepare_ingress_home() {
     ing_local="$PROJECT_DIR/envs/ingress.local.env"
     ing_home=$(read_env_value "$ing_local" "INGRESS_HOME")
+    require_abs_path "$ing_home" "INGRESS_HOME"
     proj=$(group_project_name ingress)
     running_c=$(docker ps --filter "label=com.docker.compose.project=$proj" --format '{{.ID}}' | head -n 1)
 
@@ -1145,6 +1196,7 @@ PY
 finalize_ingress_up() {
     ing_local="$PROJECT_DIR/envs/ingress.local.env"
     ing_home=$(read_env_value "$ing_local" "INGRESS_HOME")
+    require_abs_path "$ing_home" "INGRESS_HOME"
     ing_ca=$(read_env_value "$ing_local" "INGRESS_SSL_CAFILE")
     ing_node=$(read_env_value "$ing_local" "APISIX_NODE_NAME")
     [ -n "$ing_node" ] || ing_node="apisix-dev"
@@ -1227,6 +1279,7 @@ status_all() {
         if [ "$grp" = "ingress" ]; then
             ing_local="$PROJECT_DIR/envs/ingress.local.env"
             ing_home=$(read_env_value "$ing_local" "INGRESS_HOME")
+            require_abs_path "$ing_home" "INGRESS_HOME"
             ing_ca=$(read_env_value "$ing_local" "INGRESS_SSL_CAFILE")
             if ! INGRESS_HOME="$ing_home" INGRESS_SSL_CAFILE="$ing_ca" sh "$CTL_SH" status; then
                 overall_rc=1

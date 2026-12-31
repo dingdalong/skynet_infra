@@ -110,13 +110,21 @@ EOF
         sh "$RW_PROG/run.sh" --project-dir "$STATE_DIR" "ingress-bad$bad_port" check
 done
 
-# 1c. INGRESS_LIVE_DIR 落在程序仓库目录内必须被 check 拒绝
+# 1c. INGRESS_LIVE_DIR 落在程序仓库目录内或使用相对路径必须被 check 拒绝
 cat > "$STATE_DIR/envs/prod-apisix-99.local.env" <<EOF
 APISIX_NODE_NAME=apisix_in_repo
 APISIX_PROXY_BIND_HOST=10.0.0.4
 INGRESS_LIVE_DIR=$RO_PROG/ingress/live_bad
 EOF
 assert_fail "INGRESS_LIVE_DIR 落在程序目录内必须拒绝" \
+    sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-apisix-99 check
+
+cat > "$STATE_DIR/envs/prod-apisix-99.local.env" <<'EOF'
+APISIX_NODE_NAME=apisix_rel_live
+APISIX_PROXY_BIND_HOST=10.0.0.4
+INGRESS_LIVE_DIR=./relative_live
+EOF
+assert_fail "prod-apisix 相对路径 INGRESS_LIVE_DIR 必须拒绝" \
     sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-apisix-99 check
 
 # 2. 两份生产监控清单强制项验证（绝不静默推本机或使用仓内默认 null alertmanager.yml）
@@ -406,4 +414,147 @@ wait "$p2"
 [ -s "$EXT_CONC/secrets/dev/mongo.password" ]
 [ -s "$EXT_CONC/secrets/dev/redis.password" ]
 
-printf 'skynet_infra 6 清单命名/端口红线、生产监控强制项、外部状态目录挂载归属与 dev init 状态机验收通过\n'
+# 7. 单清单入口归属校验（P1-3）：覆盖 check/up/stop/down，Docker 查询失败一律 fail-closed，绝不进入 compose 执行
+OWN_MOCK_BIN="$TMP_ROOT/own_mock_bin"
+OWN_TRACE="$TMP_ROOT/own_compose_trace"
+mkdir -p "$OWN_MOCK_BIN"
+export OWN_TRACE
+cat > "$OWN_MOCK_BIN/docker" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "ps" ]; then
+    if [ "${MOCK_OWN_DOCKER_FAIL:-0}" = "1" ]; then
+        echo "Cannot connect to Docker daemon" >&2
+        exit 1
+    fi
+    if [ -n "${MOCK_OWN_WD:-}" ]; then
+        printf '%s\n' "$MOCK_OWN_WD"
+    fi
+    exit 0
+fi
+if [ "${1:-}" = "compose" ]; then
+    case "$*" in
+        *" config"*) exec "$REAL_DOCKER" "$@" ;;
+    esac
+    printf 'COMPOSE_CALLED:%s\n' "$*" >> "$OWN_TRACE"
+    exit 0
+fi
+exec "$REAL_DOCKER" "$@"
+EOF
+chmod +x "$OWN_MOCK_BIN/docker"
+
+for sub in check up stop down; do
+    : > "$OWN_TRACE"
+    assert_fail "单清单 data $sub 遇其他状态目录归属必须拒绝" \
+        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="/other/state/dir" \
+        sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data "$sub"
+    [ ! -s "$OWN_TRACE" ] || { printf '越权场景下 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
+
+    assert_fail "单清单 data $sub 在 Docker 查询失败时必须 fail-closed 拒绝" \
+        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_DOCKER_FAIL=1 \
+        sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data "$sub"
+    [ ! -s "$OWN_TRACE" ] || { printf 'Docker 查询失败时 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
+done
+
+# 同目录归属放行
+PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="$DEV_STATE" \
+    sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data check >/dev/null
+
+# 8. 宿主机环境变量不得覆写 monitoring/images.env 钉死版本（P2-2）
+mon_pinned=$(
+    PROMETHEUS_IMAGE=evil/prom:bad \
+    ALERTMANAGER_IMAGE=evil/am:bad \
+    ALLOY_IMAGE=evil/alloy:bad \
+    LOKI_IMAGE=evil/loki:bad \
+    GRAFANA_IMAGE=evil/graf:bad \
+        sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" monitor config
+)
+! printf '%s\n' "$mon_pinned" | grep -q 'evil/' || { echo "宿主机环境变量覆盖了 monitor 镜像版本" >&2; exit 1; }
+prod_center_pinned=$(
+    PROMETHEUS_IMAGE=evil/prom:bad \
+    ALERTMANAGER_IMAGE=evil/am:bad \
+    LOKI_IMAGE=evil/loki:bad \
+    GRAFANA_IMAGE=evil/graf:bad \
+        sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-monitor-center config
+)
+! printf '%s\n' "$prod_center_pinned" | grep -q 'evil/' || { echo "宿主机环境变量覆盖了 prod-monitor-center 镜像版本" >&2; exit 1; }
+prod_agent_pinned=$(
+    ALLOY_IMAGE=evil/alloy:bad \
+        sh "$RO_PROG/run.sh" --project-dir "$STATE_DIR" prod-monitor-agent config
+)
+! printf '%s\n' "$prod_agent_pinned" | grep -q 'evil/' || { echo "宿主机环境变量覆盖了 prod-monitor-agent 镜像版本" >&2; exit 1; }
+
+# 9. 相对路径 INGRESS_HOME 在 ingress check 与 dev check 均必须被拒（P2-3）
+REL_ING_STATE="$TMP_ROOT/rel_ing_state"
+mkdir -p "$REL_ING_STATE/envs"
+printf 'INFRA_GROUPS=ingress\n' > "$REL_ING_STATE/dev.local.env"
+cat > "$REL_ING_STATE/envs/ingress.local.env" <<'EOF'
+APISIX_NODE_NAME=apisix-rel
+APISIX_PROXY_BIND_HOST=127.0.0.1
+INGRESS_HOME=./rel-ingress-home
+APISIX_GROUP_ADD=636
+EOF
+assert_fail "单清单 ingress check 必须拒绝相对路径 INGRESS_HOME" \
+    sh "$RO_PROG/run.sh" --project-dir "$REL_ING_STATE" ingress check
+assert_fail "dev check 必须拒绝相对路径 INGRESS_HOME" \
+    sh "$RO_PROG/run.sh" --project-dir "$REL_ING_STATE" dev check
+
+# 10. 离线镜像导出 export-data / export-ingress / export-monitoring 正常导出与 docker save 失败 fail-closed（P1-1 & P1-2）
+EXP_MOCK_BIN="$TMP_ROOT/exp_mock_bin"
+EXP_OUT_DIR="$TMP_ROOT/exp_out"
+mkdir -p "$EXP_MOCK_BIN" "$EXP_OUT_DIR"
+cat > "$EXP_MOCK_BIN/docker" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+    case "$*" in
+        *"{{.Os}}/{{.Architecture}}"*) echo "linux/amd64" ;;
+        *"{{.Id}}"*) echo "sha256:abcdef0123456789" ;;
+    esac
+    exit 0
+fi
+if [ "${1:-}" = "save" ]; then
+    out=""
+    if [ "${2:-}" = "-o" ]; then out="$3"; fi
+    if [ "${MOCK_SAVE_RC:-0}" != "0" ]; then
+        if [ -n "$out" ]; then printf 'partial-corrupt' > "$out"; else printf 'partial-corrupt'; fi
+        exit "$MOCK_SAVE_RC"
+    fi
+    if [ -n "$out" ]; then printf 'valid-fake-tar-payload' > "$out"; else printf 'valid-fake-tar-payload'; fi
+    exit 0
+fi
+exit 1
+EOF
+chmod +x "$EXP_MOCK_BIN/docker"
+
+# 10a. 三目标正常导出（export-monitoring 同步验证宿主机 ALLOY_IMAGE 不可劫持）
+PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 \
+    make -C "$INFRA_ROOT" export-data DATA_ARCHIVE="$EXP_OUT_DIR/data.tar.gz" >/dev/null
+PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 \
+    make -C "$INFRA_ROOT" export-ingress INGRESS_ARCHIVE="$EXP_OUT_DIR/ingress.tar.gz" >/dev/null
+PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 ALLOY_IMAGE=evil/alloy:bad \
+    make -C "$INFRA_ROOT" export-monitoring MONITORING_ARCHIVE="$EXP_OUT_DIR/mon.tar.gz" >/dev/null
+for f in data.tar.gz ingress.tar.gz mon.tar.gz; do
+    gzip -t "$EXP_OUT_DIR/$f"
+    [ -s "$EXP_OUT_DIR/$f.manifest.txt" ]
+done
+! grep -q 'evil/alloy' "$EXP_OUT_DIR/mon.tar.gz.manifest.txt"
+[ "$(grep -c '^image=' "$EXP_OUT_DIR/mon.tar.gz.manifest.txt")" -eq 5 ]
+
+# 10b. docker save 返回 42 时三目标必须非 0 退出且不留归档、临时文件或清单
+for pair in "export-data:DATA_ARCHIVE" "export-ingress:INGRESS_ARCHIVE" "export-monitoring:MONITORING_ARCHIVE"; do
+    tgt=${pair%%:*}
+    var=${pair#*:}
+    bad_arc="$EXP_OUT_DIR/fail-${tgt}.tar.gz"
+    assert_fail "$tgt 在 docker save 返回 42 时必须失败" \
+        env PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 MOCK_SAVE_RC=42 \
+        make -C "$INFRA_ROOT" "$tgt" "${var}=$bad_arc"
+    [ ! -e "$bad_arc" ]
+    [ ! -e "${bad_arc}.manifest.txt" ]
+    for leftover in "$EXP_OUT_DIR"/fail-"${tgt}".tar.gz*; do
+        if [ -e "$leftover" ]; then
+            printf '断言失败：%s 失败后残留临时文件 %s\n' "$tgt" "$leftover" >&2
+            exit 1
+        fi
+    done
+done
+
+printf 'skynet_infra 6 清单命名/端口红线、单清单归属保护、生产监控强制项、镜像钉死、绝对路径、离线导出 fail-closed 与 dev init 状态机验收通过\n'
