@@ -20,7 +20,7 @@
   - 日常运维统一访问 Grafana 一个 Web 入口（默认首页 `/d/skynet-overview`，顶部导航串联全部 `skynet` 标签看板、告警规则/静默管理与 Loki 日志流；Loki 为纯 HTTP API，探活使用 `/ready`）。
   - Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收各宿主机 Alloy 推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载请发 `SIGHUP`），并设时间与体积双上限防写满磁盘。
   - **开发环境（[envs/monitor.env](../envs/monitor.env)）**：合并启动中心端与本机 Alloy，单机允许默认 `CENTER_BIND_HOST=127.0.0.1` 与仓内默认 `monitoring/alertmanager/alertmanager.yml`（`receiver: "null"`）。
-  - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：强制 `CENTER_BIND_HOST`（私网 IPv4）、`GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序版本目录时外部告警配置不丢失）。
+  - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：强制 `CENTER_BIND_HOST`（私网 IPv4）、`GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序目录时外部告警配置不受影响）。
 - **采集端（[stacks/monitor-agent.yaml](../stacks/monitor-agent.yaml)）**：每台跑 Docker 的宿主机（游戏机、数据库机、接入机及监控中心机自身）部署唯一一个 Grafana Alloy 容器。
   - 采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机内置 cAdvisor 可读取同机容器指标），只读挂载 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存 `remote_write` WAL 与日志读取位点），自身 HTTP 仅监听 `127.0.0.1`。
   - **正式环境（[envs/prod-monitor-agent.env](../envs/prod-monitor-agent.env)）**：强制 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与 `ALLOY_HOST_INSTANCE`，绝不回退 `127.0.0.1`。

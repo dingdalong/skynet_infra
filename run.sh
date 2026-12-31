@@ -1,5 +1,5 @@
 #!/bin/sh
-# 公共基础设施唯一部署入口（零子模块、版本化程序目录 + 固定 --project-dir 状态目录）：
+# 公共基础设施唯一部署入口（零子模块，支持可选 --project-dir 分离运行状态目录）：
 # 用法：
 #   开发环境公共组（data / ingress / monitor）：
 #     sh run.sh [--project-dir <状态目录>] dev init [--groups <data[,ingress][,monitor]>]

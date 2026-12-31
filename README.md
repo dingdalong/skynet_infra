@@ -53,10 +53,10 @@
 | 已有数据与监控 | `ingress` | 仅补 APISIX 公共接入 |
 
 ```sh
-# 0. 显式初始化配置模板与 32 字节数据库凭证（默认 --groups data，支持外部 --project-dir）
+# 0. 显式初始化配置模板与 32 字节数据库凭证（默认 --groups data，支持可选 --project-dir 分离状态目录）
 sh run.sh dev init
 # 全套共享开发示例：
-# sh run.sh --project-dir /data/apps/skynet_infra_dev_state dev init --groups data,ingress,monitor
+# sh run.sh --project-dir <状态目录> dev init --groups data,ingress,monitor
 
 # 1. 静态预检（严格只读，含接入组私钥权限预检）
 sh run.sh dev check
@@ -77,43 +77,35 @@ sh run.sh dev stop monitor
 
 ---
 
-## 三、正式环境部署与无残留升级模型
+## 三、正式环境部署与升级
 
-正式机采用**版本化只读程序目录 + 固定 `--project-dir` 状态目录**彻底分层，严禁覆盖解压：
+部署目录布局与交付方式（`git checkout`、打包分发等）由运维自行决定；`run.sh` 始终从自身所在程序目录读取基础清单、Compose、规则与看板，可选通过 `--project-dir <状态目录>` 将本机配置（`*.local.env`、`alertmanager.yml` 与密钥）独立存放。
 
-1. **按版本归档交付程序包**：
-   ```sh
-   # 首次部署可先取最新正式发布 Tag（排除预发布后缀）；升级时显式指定目标 <TAG>
-   TAG=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
-   git archive --format=tar.gz --prefix="skynet_infra-${TAG}/" "$TAG" -o "skynet_infra-${TAG}.tar.gz"
-   ```
-2. **解压到独立版本目录（升级时解压到新版本目录如 `skynet_infra-<新TAG>/`，绝不覆盖旧目录，彻底杜绝已删规则文件残留）**：
-   ```sh
-   mkdir -p /data/apps/skynet_infra_state/envs
-   tar -xzf skynet_infra-<TAG>.tar.gz -C /data/apps
-   ```
-3. **按机器角色在固定状态目录执行幂等 `init` 生成本机配置模板，修改后 `check` → `up`**（所有生产角色统一遵循 `init → 修改对应 local.env → check → up`；`run.sh` 始终从 `$INFRA_ROOT` 读取基础清单/Compose/规则/看板，仅从 `--project-dir` 读取 `*.local.env`、`alertmanager.yml` 与密钥，且 Compose `working_dir` 始终稳定指向固定状态目录）：
-   - **监控中心机**（全环境 1 台）：`prod-monitor-center init` 会同时在状态目录生成 `envs/prod-monitor-center.local.env`（自动指向 `<状态目录>/alertmanager.yml`）与仓外 `alertmanager.yml` 起点，修改 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 并将 `"null"` 接收器替换为真实告警通知渠道；随后按需一并部署本机 `prod-monitor-agent`：
-     ```sh
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center init
-     # 修改 /data/apps/skynet_infra_state/envs/prod-monitor-center.local.env 与 alertmanager.yml
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center check
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-center up
-     ```
-   - **APISIX 接入机**（全环境 2～3 台）：核对 `APISIX_NODE_NAME`、`APISIX_PROXY_BIND_HOST` 与仓外 `INGRESS_LIVE_DIR`，随后部署本机 `prod-monitor-agent`：
-     ```sh
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 init
-     # 修改 /data/apps/skynet_infra_state/envs/prod-apisix-1.local.env
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
-     ```
-   - **游戏业务机 / 自建数据库机 / 共享开发新增游戏机**（每台跑 Docker 的宿主机各 1 个，**仅装采集器**）：填写 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与唯一 `ALLOY_HOST_INSTANCE`：
-     ```sh
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent init
-     # 修改 /data/apps/skynet_infra_state/envs/prod-monitor-agent.local.env
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent check
-     sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-monitor-agent up
-     ```
+> 若采用压缩包方式升级，请解压到干净目录而非覆盖旧目录，避免已删除的旧告警规则或看板文件残留。
+
+所有生产角色统一遵循 **`init → 修改对应 local.env → check → up`**（不传 `--project-dir` 时默认以当前目录为状态目录）：
+
+- **监控中心机**（全环境 1 台）：`prod-monitor-center init` 会同时生成 `envs/prod-monitor-center.local.env` 与 `alertmanager.yml` 起点，修改 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 并将 `"null"` 接收器替换为真实告警通知渠道；随后按需一并部署本机 `prod-monitor-agent`：
+  ```sh
+  sh run.sh --project-dir <状态目录> prod-monitor-center init
+  # 修改 <状态目录>/envs/prod-monitor-center.local.env 与 alertmanager.yml
+  sh run.sh --project-dir <状态目录> prod-monitor-center check
+  sh run.sh --project-dir <状态目录> prod-monitor-center up
+  ```
+- **APISIX 接入机**（全环境 2～3 台）：核对 `APISIX_NODE_NAME`、`APISIX_PROXY_BIND_HOST` 与仓外 `INGRESS_LIVE_DIR`，随后部署本机 `prod-monitor-agent`：
+  ```sh
+  sh run.sh --project-dir <状态目录> prod-apisix-1 init
+  # 修改 <状态目录>/envs/prod-apisix-1.local.env
+  sh run.sh --project-dir <状态目录> prod-apisix-1 check
+  sh run.sh --project-dir <状态目录> prod-apisix-1 up
+  ```
+- **游戏业务机 / 自建数据库机 / 共享开发新增游戏机**（每台跑 Docker 的宿主机各 1 个，**仅装采集器**）：填写 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与唯一 `ALLOY_HOST_INSTANCE`：
+  ```sh
+  sh run.sh --project-dir <状态目录> prod-monitor-agent init
+  # 修改 <状态目录>/envs/prod-monitor-agent.local.env
+  sh run.sh --project-dir <状态目录> prod-monitor-agent check
+  sh run.sh --project-dir <状态目录> prod-monitor-agent up
+  ```
 
 ---
 

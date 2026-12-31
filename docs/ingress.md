@@ -29,19 +29,19 @@ APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥�
 
 ## 三、冷启动与新增接入机步骤
 
-1. 在维护机显式指定仓外 `INGRESS_HOME`（如 `/data/apps/ingress`），初始化空路由清单并导入初始证书：
+1. 在维护机显式指定仓外 `INGRESS_HOME`（绝对路径），初始化空路由清单并导入初始证书：
    ```sh
-   INGRESS_HOME=/data/apps/ingress INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh render --init
-   INGRESS_HOME=/data/apps/ingress INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh ssl-set main /path/to/cert.pem /path/to/key.pem game.example.com --render-only
-   INGRESS_HOME=/data/apps/ingress INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh render
+   INGRESS_HOME=<仓外目录> INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh render --init
+   INGRESS_HOME=<仓外目录> INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh ssl-set main /path/to/cert.pem /path/to/key.pem game.example.com --render-only
+   INGRESS_HOME=<仓外目录> INGRESS_FILE_OWNER=636:636 sh ingress/apisix-ctl.sh render
    ```
 2. 将 `<INGRESS_HOME>/live/` 分发至目标接入机的 `INGRESS_LIVE_DIR`（保证 uid 636 可读且权限为 `0600`/`0640`）。
-3. 在接入机通过版本化程序目录与固定状态目录初始化、修改配置并启动 `prod-apisix-<序号>`：
+3. 在接入机初始化、修改配置并启动 `prod-apisix-<序号>`（可选通过 `--project-dir <状态目录>` 分离本机配置）：
    ```sh
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 init
-   # 修改 /data/apps/skynet_infra_state/envs/prod-apisix-1.local.env 后核验并启动
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 check
-   sh /data/apps/skynet_infra-<TAG>/run.sh --project-dir /data/apps/skynet_infra_state prod-apisix-1 up
+   sh run.sh --project-dir <状态目录> prod-apisix-1 init
+   # 修改 <状态目录>/envs/prod-apisix-1.local.env 后核验并启动
+   sh run.sh --project-dir <状态目录> prod-apisix-1 check
+   sh run.sh --project-dir <状态目录> prod-apisix-1 up
    ```
 4. 在维护机配置 `<INGRESS_HOME>/state/hosts.list`，执行 `apisix-ctl.sh status` 全量核验通过后再将接入机加入 CLB。
 
