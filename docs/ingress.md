@@ -54,3 +54,19 @@ APISIX 容器默认以 **`uid 636`** 运行；`live/apisix.json` 含 TLS 私钥�
   - **在线迁 Gate**：停旧 Gate、同名新址起服核验后执行 `apisix-ctl.sh gate-move <APP_NAME> <AREA_ID> <GATE_NODE> <旧ip:port> <新ip:port>`；
   - **在线减 Gate**：**必须先执行 `apisix-ctl.sh gate-remove <APP_NAME> <AREA_ID> <GATE_NODE> <当前ip:port>` 并确认全部接入机收敛生效后**，再在游戏侧对目标 Gate 执行 `stop` / `down`。
 - **真实客户端 IP 验收**：正式上云前须经真实四层 CLB 发起 `wss://` 登录，核验游戏日志 `[audit]` 中的 `ip` 为玩家真实公网 IP（排除 `docker-proxy`/CNI SNAT 改写且伪造 `X-Forwarded-For` 无效）。
+
+### macOS 单机开发联调（`data,ingress` 同机）
+
+`apisix-ctl.sh gate-add` 仅接受接入机可达的私网字面 IPv4，严格拒绝 `127.0.0.1` 与主机名（如 `host.docker.internal`）。Linux 共享开发机直接填宿主机私网 IP 即可；macOS 单机开发且游戏 `gate` 绑定 `127.0.0.1` 时，可将 APISIX 容器接入对应游戏大区网络并登记 Gate 容器内网 IP：
+
+```sh
+docker network connect dev-<APP_SLUG>-<AREA_ID>_default skynet-infra-dev-ingress-apisix-1
+GATE_IP=$(docker inspect -f '{{with index .NetworkSettings.Networks "dev-<APP_SLUG>-<AREA_ID>_default"}}{{.IPAddress}}{{end}}' dev-<APP_SLUG>-<AREA_ID>-gate-1)
+INGRESS_HOME=<仓外目录> sh ingress/apisix-ctl.sh gate-add <APP_NAME> <AREA_ID> gate "${GATE_IP}:19100"
+```
+
+下线游戏大区前先执行 `apisix-ctl.sh gate-remove`，再断开临时网络：
+
+```sh
+docker network disconnect dev-<APP_SLUG>-<AREA_ID>_default skynet-infra-dev-ingress-apisix-1
+```
