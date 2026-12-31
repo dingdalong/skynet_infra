@@ -1,11 +1,11 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-export OFFLINE BUILD_PLATFORM EXPORT_PLATFORM
+export OFFLINE BUILD_PLATFORM EXPORT_PLATFORM IMAGE_PREFIX
 
-APISIX_IMAGE ?= apache/apisix:3.21.0-debian
-MONGO_IMAGE ?= mongo:8.0
-REDIS_IMAGE ?= redis:7.2
+APISIX_IMAGE ?= $(IMAGE_PREFIX)apache/apisix:3.21.0-debian
+MONGO_IMAGE ?= $(IMAGE_PREFIX)mongo:8.0
+REDIS_IMAGE ?= $(IMAGE_PREFIX)redis:7.2
 
 DATA_ARCHIVE ?= build/skynet-infra-data.tar.gz
 INGRESS_ARCHIVE ?= build/skynet-infra-ingress.tar.gz
@@ -66,6 +66,9 @@ test-ingress:
 
 test-shared-dev:
 	@sh -eu -c ' \
+		if [ -n "$${IMAGE_PREFIX:-}" ]; then \
+			case "$$IMAGE_PREFIX" in */) ;; *) printf "错误: IMAGE_PREFIX 非空时必须以 / 结尾: %s\n" "$$IMAGE_PREFIX" >&2; exit 1 ;; esac; \
+		fi; \
 		unset PROMETHEUS_IMAGE ALERTMANAGER_IMAGE ALLOY_IMAGE LOKI_IMAGE GRAFANA_IMAGE; \
 		. ./monitoring/images.env; \
 		ensure_img() { \
@@ -82,7 +85,7 @@ test-shared-dev:
 			fi; \
 		}; \
 		for img in "$(APISIX_IMAGE)" "$(MONGO_IMAGE)" "$(REDIS_IMAGE)" \
-			"$$PROMETHEUS_IMAGE" "$$ALERTMANAGER_IMAGE" "$$ALLOY_IMAGE" "$$LOKI_IMAGE" "$$GRAFANA_IMAGE"; do \
+			"$${IMAGE_PREFIX:-}$$PROMETHEUS_IMAGE" "$${IMAGE_PREFIX:-}$$ALERTMANAGER_IMAGE" "$${IMAGE_PREFIX:-}$$ALLOY_IMAGE" "$${IMAGE_PREFIX:-}$$LOKI_IMAGE" "$${IMAGE_PREFIX:-}$$GRAFANA_IMAGE"; do \
 			ensure_img "$$img"; \
 		done \
 	'

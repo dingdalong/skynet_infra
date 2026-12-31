@@ -5,7 +5,7 @@
 ## 一、架构与网络边界（`7 层 LB → APISIX → Gate`）
 
 - **7 层 LB 终结域名与 TLS**：公网域名与 HTTPS/WSS 证书统一由运维在云厂商 7 层 LB（如腾讯云 CLB / 阿里云 ALB）上维护，并将游戏入口域名转发至 2～3 台内网接入机的 `9080` 端口；APISIX 自身**不维护任何 TLS 证书**，同时突破云厂商 7 层 LB 转发规则条数上限（支持无限个项目与大区路径）。
-- **无状态 Standalone JSON 模式**：固定镜像 `apache/apisix:3.21.0-debian`（无 `etcd`、无 Admin API `9180`），静态配置位于 [ingress/config.yaml](../ingress/config.yaml) 与 [ingress/entrypoint.sh](../ingress/entrypoint.sh)，动态路由与 Upstream 节点池由 [ingress/apisix-ctl.sh](../ingress/apisix-ctl.sh) 原子合成到仓外 `<INGRESS_HOME>/live/apisix.json`（不含任何私钥，统一 `0644`）。
+- **无状态 Standalone JSON 模式**：固定镜像 `apache/apisix:3.21.0-debian`（支持通过 `IMAGE_PREFIX` 统一切换内网镜像私仓，非空须以 `/` 结尾；无 `etcd`、无 Admin API `9180`），静态配置位于 [ingress/config.yaml](../ingress/config.yaml) 与 [ingress/entrypoint.sh](../ingress/entrypoint.sh)，动态路由与 Upstream 节点池由 [ingress/apisix-ctl.sh](../ingress/apisix-ctl.sh) 原子合成到仓外 `<INGRESS_HOME>/live/apisix.json`（不含任何私钥，统一 `0644`）。
 - **零配置真实 IP 透传**：云安全组保证运维 7 层 LB 是访问接入机 `9080` 的唯一入口。[ingress/config.yaml](../ingress/config.yaml) 静态设置 `real_ip_header: X-Forwarded-For`、`real_ip_recursive: "off"` 与 `real_ip_from: ["0.0.0.0/0"]`——跨云无需配置或同步 LB 网段，始终取 LB 追加在最右侧的玩家真实 IP（客户端伪造前序头无效），避免所有玩家在 Gate 侧被聚合为同一个 LB 内网 IP 触发单 IP 限流。
 - **精确路径原样转发**：每个游戏物理大区经 `apisix-ctl.sh gate-add` 维护精确 Route `/g/<APP_NAME>/area_<AREA_ID>/ws`（`enable_websocket: true`，**禁用 `proxy-rewrite`**），转发至该大区等价 Gate Upstream 池（`least_conn`、`timeout: connect 5s / send 120s / read 120s`、`checks.active.type = tcp` 直探 Gate WS 端口）。
 - **安全组与端口红线**：
@@ -39,7 +39,7 @@
    sh run.sh --project-dir <状态目录> prod-apisix-1 check
    sh run.sh --project-dir <状态目录> prod-apisix-1 up
    ```
-4. 在维护机配置 `<INGRESS_HOME>/state/hosts.list`（每行 `ssh name=apisix_1 host=ops@10.0.0.11 live=/data/apps/ingress/live container=...`），执行 `apisix-ctl.sh status` 全量核验通过后再将接入机加入 7 层 LB。
+4. 在维护机配置 `<INGRESS_HOME>/state/hosts.list`（每行 `ssh name=apisix_1 host=ops@10.0.0.11 live=/path/to/ingress/live container=...`），执行 `apisix-ctl.sh status` 全量核验通过后再将接入机加入 7 层 LB。
 
 ---
 

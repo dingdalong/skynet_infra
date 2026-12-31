@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   apisix:
-    image: apache/apisix:3.21.0-debian
+    image: ${IMAGE_PREFIX:-}apache/apisix:3.21.0-debian
     entrypoint: ["/bin/sh", "/opt/apisix-entrypoint.sh"]
     stop_grace_period: 75s
     ulimits:

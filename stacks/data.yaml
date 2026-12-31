@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   mongo:
-    image: mongo:8.0
+    image: ${IMAGE_PREFIX:-}mongo:8.0
     environment:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo.password
@@ -33,7 +33,7 @@ services:
       start_period: 15s
 
   redis:
-    image: redis:7.2
+    image: ${IMAGE_PREFIX:-}redis:7.2
     command:
       [
         "sh",

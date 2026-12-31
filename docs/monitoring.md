@@ -22,10 +22,10 @@
   - **开发环境（[envs/monitor.env](../envs/monitor.env)）**：合并启动中心端与本机 Alloy，单机允许默认 `CENTER_BIND_HOST=127.0.0.1` 与仓内默认 `monitoring/alertmanager/alertmanager.yml`（`receiver: "null"`）。
   - **正式环境（[envs/prod-monitor-center.env](../envs/prod-monitor-center.env)）**：端口默认绑定 `0.0.0.0`（访问控制交云安全组白名单，可按需通过 `CENTER_BIND_HOST` 覆写），强制配置 `GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（必须配置飞书/钉钉/企微/邮件等真实接收器，严禁指向仓内默认 `null` 配置；升级程序目录时外部告警配置不受影响）。
 - **采集端（[stacks/monitor-agent.yaml](../stacks/monitor-agent.yaml)）**：每台跑 Docker 的宿主机（游戏机、数据库机、接入机及监控中心机自身）部署唯一一个 Grafana Alloy 容器。
-  - 采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机内置 cAdvisor 可读取同机容器指标），只读挂载 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存 `remote_write` WAL 与日志读取位点），自身 HTTP 仅监听 `127.0.0.1`。
+  - 采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机内置 cAdvisor 可读取同机容器指标），只读挂载 `/`、`/proc`、`/sys`、`${DOCKER_DATA_ROOT:-/var/lib/docker}` 与 `${DOCKER_SOCK:-/var/run/docker.sock}`（加具名卷保存 `remote_write` WAL 与日志读取位点；若宿主机将 Docker `data-root` 迁至数据盘或自定义 socket，通过 `DOCKER_DATA_ROOT` / `DOCKER_SOCK` 覆盖即可），自身 HTTP 仅监听 `127.0.0.1`。
   - **正式环境（[envs/prod-monitor-agent.env](../envs/prod-monitor-agent.env)）**：强制 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与 `ALLOY_HOST_INSTANCE`，绝不回退 `127.0.0.1`。
 
-> **安全边界**：挂载 `/var/run/docker.sock` 权限等价宿主机 root，Alloy 按可信基础设施管理——镜像版本在 `monitoring/images.env` 钉死，除上述只读挂载与自身状态卷外不增加额外宿主机挂载。
+> **安全边界与私仓镜像**：挂载 `${DOCKER_SOCK:-/var/run/docker.sock}` 权限等价宿主机 root，Alloy 按可信基础设施管理——全部 5 个监控镜像版本在 `monitoring/images.env` 钉死（不可被同名环境变量覆写），如需切内网镜像私仓统一设置 `IMAGE_PREFIX`（非空须以 `/` 结尾，如 `harbor.internal/infra/`），除上述只读挂载与自身状态卷外不增加额外宿主机挂载。
 
 ---
 

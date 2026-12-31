@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   prometheus:
-    image: ${PROMETHEUS_IMAGE:?missing PROMETHEUS_IMAGE}
+    image: ${IMAGE_PREFIX:-}${PROMETHEUS_IMAGE:?missing PROMETHEUS_IMAGE}
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -30,7 +30,7 @@ services:
       start_period: 15s
 
   alertmanager:
-    image: ${ALERTMANAGER_IMAGE:?missing ALERTMANAGER_IMAGE}
+    image: ${IMAGE_PREFIX:-}${ALERTMANAGER_IMAGE:?missing ALERTMANAGER_IMAGE}
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
@@ -50,7 +50,7 @@ services:
       start_period: 10s
 
   loki:
-    image: ${LOKI_IMAGE:?missing LOKI_IMAGE}
+    image: ${IMAGE_PREFIX:-}${LOKI_IMAGE:?missing LOKI_IMAGE}
     command:
       - -config.file=/etc/loki/loki.yml
     ports:
@@ -69,7 +69,7 @@ services:
       start_period: 20s
 
   grafana:
-    image: ${GRAFANA_IMAGE:?missing GRAFANA_IMAGE}
+    image: ${IMAGE_PREFIX:-}${GRAFANA_IMAGE:?missing GRAFANA_IMAGE}
     ports:
       - "${GRAFANA_BIND_HOST:-${CENTER_BIND_HOST:-0.0.0.0}}:${GRAFANA_PORT:-3000}:3000"
     environment:

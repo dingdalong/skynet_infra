@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.1
+
+- **私有化与跨平台解耦**：全部 8 个基础设施镜像（MongoDB / Redis / APISIX / 5 个监控组件）统一支持可选私仓前缀 `IMAGE_PREFIX`（非空须以 `/` 结尾，仍严格保留 `monitoring/images.env` 钉死版本不被覆盖），联动 `Makefile`、`monitoring/check.sh` 与 `tools/export_images.sh`；`stacks/monitor-agent.yaml` 支持通过 `DOCKER_DATA_ROOT` / `DOCKER_SOCK` 覆盖自定义 Docker 数据盘与 socket 路径（强制绝对路径校验）；清除 `.github/workflows/ci.yml` 中的个人仓库名硬编码与示例配置/文档中写死的 `/data/apps/...` 及 GitHub 平台绑定措辞。
+
 ## v0.3.0
 
 - **7 层 LB + 无证书 APISIX 9080 减法改造**：公网域名与 HTTPS/WSS 证书统一由运维 7 层 LB 终结，APISIX 仅在内网监听明文 HTTP/WS `9080`；彻底移除 `9443`、`ssl-set`、`certs/`、`ssl_metrics.prom`、证书到期告警、`9091` Lua 合并代理及 `UID 636 / 0600 / 0640` 权限判断；`ingress/config.yaml` 静态设置 `real_ip_from: ["0.0.0.0/0"]` + `real_ip_recursive: "off"` 跨云零配置透传真实玩家 IP，并以 `vars: [["realip_remote_addr", "==", "127.0.0.1"]]` 锁定 `/_ingress/rev` 防外部伪造；Alloy 直接抓取 `9092/apisix/prometheus/metrics`。

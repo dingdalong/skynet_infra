@@ -12,6 +12,21 @@ unset PROMETHEUS_IMAGE ALERTMANAGER_IMAGE ALLOY_IMAGE LOKI_IMAGE GRAFANA_IMAGE
 # shellcheck source=images.env
 . "$mon_dir/images.env"
 
+if [ -n "${IMAGE_PREFIX:-}" ]; then
+    case "$IMAGE_PREFIX" in
+        */) ;;
+        *)
+            printf '错误: IMAGE_PREFIX 非空时必须以 / 结尾（例如 harbor.internal/infra/），当前值: %s\n' "$IMAGE_PREFIX" >&2
+            exit 1
+            ;;
+    esac
+    PROMETHEUS_IMAGE="${IMAGE_PREFIX}${PROMETHEUS_IMAGE}"
+    ALERTMANAGER_IMAGE="${IMAGE_PREFIX}${ALERTMANAGER_IMAGE}"
+    ALLOY_IMAGE="${IMAGE_PREFIX}${ALLOY_IMAGE}"
+    LOKI_IMAGE="${IMAGE_PREFIX}${LOKI_IMAGE}"
+    GRAFANA_IMAGE="${IMAGE_PREFIX}${GRAFANA_IMAGE}"
+fi
+
 is_truthy() {
     case "${1:-}" in
         1|true|TRUE|yes|YES) return 0 ;;

@@ -5,7 +5,7 @@
 > **四仓职责导航**：
 > - **`skynet_base`**：跨项目通用 Skynet + Lua 5.5 运行时底座（只读 Submodule，由 `skynet_game` 挂载）
 > - **`skynet_game`**：纯游戏服务端引擎框架（只读 Submodule，由各游戏仓挂载于 `server/skynet_game/`）
-> - **`skynet_app`**：下游游戏业务仓唯一官方 GitHub Template（新建游戏项目入口，点击 `Use this template` 开箱起步）
+> - **`skynet_app`**：下游游戏业务仓官方起手模板仓（新建游戏项目唯一官方入口，支持 GitHub / GitLab / Gitea 或纯 Git 创建）
 > - **`skynet_infra`（本仓）**：全环境公共数据库、APISIX 接入层、三层监控栈与集群机器角色部署唯一真源
 
 ## 一、目录与清单导航
@@ -128,10 +128,10 @@ sh run.sh --project-dir <状态目录> dev stop monitor
 ## 四、离线镜像导出与门禁验证
 
 ```sh
-# 日常离线门禁（零外部仓库依赖）
+# 日常离线门禁（零外部仓库依赖；私有镜像仓库可统一传 IMAGE_PREFIX=harbor.internal/infra/）
 make check
 
-# 离线镜像打包（可选 EXPORT_PLATFORM=linux/amd64；目标机执行 docker load -i <归档>）
+# 离线镜像打包（可选 EXPORT_PLATFORM=linux/amd64 与 IMAGE_PREFIX=harbor.internal/infra/；目标机执行 docker load -i <归档>）
 make export-data
 make export-ingress
 make export-monitoring

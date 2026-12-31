@@ -508,6 +508,22 @@ run_single_env() {
 
     check_single_env() {
         env_dump=$(run_compose "$COMPOSE_PROJECT" config --environment)
+        raw_img_prefix=$(printf '%s\n' "$env_dump" | sed -n 's/^IMAGE_PREFIX=//p' | tail -n 1 | tr -d '\r')
+        if [ -n "$raw_img_prefix" ]; then
+            case "$raw_img_prefix" in
+                */) ;;
+                *)
+                    printf '错误: IMAGE_PREFIX 非空时必须以 / 结尾（例如 harbor.internal/infra/），当前值: %s\n' "$raw_img_prefix" >&2
+                    exit 1
+                    ;;
+            esac
+        fi
+        if [ "$manifest_base" = "monitor" ] || [ "$manifest_base" = "prod-monitor-agent" ]; then
+            raw_docker_root=$(printf '%s\n' "$env_dump" | sed -n 's/^DOCKER_DATA_ROOT=//p' | tail -n 1 | tr -d '\r')
+            [ -z "$raw_docker_root" ] || require_abs_path "$raw_docker_root" "DOCKER_DATA_ROOT"
+            raw_docker_sock=$(printf '%s\n' "$env_dump" | sed -n 's/^DOCKER_SOCK=//p' | tail -n 1 | tr -d '\r')
+            [ -z "$raw_docker_sock" ] || require_abs_path "$raw_docker_sock" "DOCKER_SOCK"
+        fi
         if [ "$manifest_base" = "ingress" ] || [ "$manifest_base" = "prod-apisix" ]; then
             if [ "$manifest_base" = "ingress" ]; then
                 raw_ing_home=$(printf '%s\n' "$env_dump" | sed -n 's/^INGRESS_HOME=//p' | tail -n 1 | tr -d '\r')

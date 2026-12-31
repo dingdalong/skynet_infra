@@ -552,4 +552,39 @@ sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 check >/de
 sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 init | grep -Fq '[KEEP]'
 sh "$RO_PROG/run.sh" --project-dir "$PROD_CENTER_STATE" prod-monitor-center init | grep -Fq '[KEEP]'
 
-printf 'skynet_infra 6 清单命名/端口红线、环境变量密钥、0.0.0.0/100.64 绑定放行与 dev/prod init 状态机验收通过\n'
+# 12. IMAGE_PREFIX 私仓前缀（全部 8 镜像 + 导出清单）与 DOCKER_DATA_ROOT / DOCKER_SOCK 自定义宿主机路径验收
+assert_fail "IMAGE_PREFIX 缺少末尾 / 必须拒绝" \
+    env IMAGE_PREFIX="harbor.internal/infra" sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data check
+assert_fail "export-monitoring 传入缺末尾 / 的 IMAGE_PREFIX 必须拒绝" \
+    env PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 IMAGE_PREFIX="harbor.internal/infra" \
+        make -C "$INFRA_ROOT" export-monitoring MONITORING_ARCHIVE="$EXP_OUT_DIR/bad_mon.tar.gz"
+assert_fail "相对路径 DOCKER_DATA_ROOT 必须拒绝" \
+    env DOCKER_DATA_ROOT="./docker-data" sh "$RO_PROG/run.sh" --project-dir "$PROD_AGENT_STATE" prod-monitor-agent check
+assert_fail "相对路径 DOCKER_SOCK 必须拒绝" \
+    env DOCKER_SOCK="docker.sock" sh "$RO_PROG/run.sh" --project-dir "$PROD_AGENT_STATE" prod-monitor-agent check
+
+pref_data=$(IMAGE_PREFIX="harbor.internal/infra/" sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data config)
+printf '%s\n' "$pref_data" | grep -q 'image: harbor\.internal/infra/mongo:8\.0$'
+printf '%s\n' "$pref_data" | grep -q 'image: harbor\.internal/infra/redis:7\.2$'
+
+pref_apisix=$(IMAGE_PREFIX="harbor.internal/infra/" sh "$RO_PROG/run.sh" --project-dir "$PROD_APISIX_STATE" prod-apisix-1 config)
+printf '%s\n' "$pref_apisix" | grep -q 'image: harbor\.internal/infra/apache/apisix:3\.21\.0-debian$'
+
+pref_mon=$(
+    IMAGE_PREFIX="harbor.internal/infra/" \
+    PROMETHEUS_IMAGE="evil/prom:bad" \
+    DOCKER_DATA_ROOT="/srv/docker" \
+    DOCKER_SOCK="/run/custom-docker.sock" \
+        sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" monitor config
+)
+printf '%s\n' "$pref_mon" | grep -q 'image: harbor\.internal/infra/prom/prometheus:'
+printf '%s\n' "$pref_mon" | grep -q 'image: harbor\.internal/infra/grafana/alloy:'
+! printf '%s\n' "$pref_mon" | grep -q 'evil/prom'
+printf '%s\n' "$pref_mon" | grep -Fq 'source: /srv/docker'
+printf '%s\n' "$pref_mon" | grep -Fq 'source: /run/custom-docker.sock'
+
+PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 IMAGE_PREFIX="harbor.internal/infra/" \
+    make -C "$INFRA_ROOT" export-monitoring MONITORING_ARCHIVE="$EXP_OUT_DIR/pref_mon.tar.gz" >/dev/null
+[ "$(grep -c '^image=harbor\.internal/infra/' "$EXP_OUT_DIR/pref_mon.tar.gz.manifest.txt")" -eq 5 ]
+
+printf 'skynet_infra 6 清单命名/端口红线、环境变量密钥、0.0.0.0/100.64 绑定放行、私仓前缀、自定义 Docker 路径与 dev/prod init 状态机验收通过\n'

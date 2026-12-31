@@ -15,18 +15,29 @@ usage() {
     exit 2
 }
 
+if [ -n "${IMAGE_PREFIX:-}" ]; then
+    case "$IMAGE_PREFIX" in
+        */) ;;
+        *)
+            printf '错误: IMAGE_PREFIX 非空时必须以 / 结尾（例如 harbor.internal/infra/），当前值: %s\n' "$IMAGE_PREFIX" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 if [ "${1:-}" = "--monitoring" ]; then
     [ $# -eq 2 ] || usage
     output=$2
     unset PROMETHEUS_IMAGE ALERTMANAGER_IMAGE ALLOY_IMAGE LOKI_IMAGE GRAFANA_IMAGE
     # shellcheck source=../monitoring/images.env
     . "$INFRA_ROOT/monitoring/images.env"
+    img_prefix="${IMAGE_PREFIX:-}"
     set -- \
-        "$PROMETHEUS_IMAGE" \
-        "$ALERTMANAGER_IMAGE" \
-        "$ALLOY_IMAGE" \
-        "$LOKI_IMAGE" \
-        "$GRAFANA_IMAGE"
+        "${img_prefix}${PROMETHEUS_IMAGE}" \
+        "${img_prefix}${ALERTMANAGER_IMAGE}" \
+        "${img_prefix}${ALLOY_IMAGE}" \
+        "${img_prefix}${LOKI_IMAGE}" \
+        "${img_prefix}${GRAFANA_IMAGE}"
 else
     [ $# -ge 2 ] || usage
     output=$1

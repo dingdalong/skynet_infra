@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   alloy:
-    image: ${ALLOY_IMAGE:?missing ALLOY_IMAGE}
+    image: ${IMAGE_PREFIX:-}${ALLOY_IMAGE:?missing ALLOY_IMAGE}
     network_mode: host
     pid: host
     cgroup: host
@@ -25,8 +25,8 @@ services:
       - /:/rootfs:ro
       - /proc:/host/proc:ro
       - /sys:/sys:ro
-      - /var/lib/docker:/var/lib/docker:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${DOCKER_DATA_ROOT:-/var/lib/docker}:/var/lib/docker:ro
+      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
     mem_limit: ${ALLOY_MEM_LIMIT:-1g}
     restart: unless-stopped
