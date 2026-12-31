@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.2
+
+- **单清单归属与建容器预检收口**：`run.sh` 单清单模式改为除纯本地只读命令（`config` / `version`）外默认全部执行 Compose 项目 `working_dir` 归属校验（覆盖 `pause` / `unpause` / `run` / `exec` 等全部透传子命令，Docker 查询失败 fail-closed）；同时将 `create` / `run` 纳入 `check_single_env` 强制预检，阻断借 `create` + `start` 绕过端口与配置红线。
+- **离线镜像导出归档与清单一致性**：`tools/export_images.sh` 调整为先完成归档与清单两个临时文件生成，再统一原子替换正式文件，杜绝 `docker image inspect` 中途失败留下「新归档 + 旧清单」。
+
 ## v0.1.1
 
 - **离线导出可靠化**：提取独立脚本 `tools/export_images.sh` 供 `export-data` / `export-ingress` / `export-monitoring` 共用，修复 `export-monitoring` 嵌套单引号语法错误，改为先 `docker save -o` 写临时 tar 再压缩并原子替换（杜绝管道吞掉 `docker save` 非零退出码，清单同步原子替换）。

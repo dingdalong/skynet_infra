@@ -6,7 +6,7 @@
 
 - **网络与端口绑定**：全部对外映射端口（`apisix:9443`、`mongo:27017`、`redis:6379`、`prometheus:9090`、`alertmanager:9093`、`loki:3100`、`grafana:3000`）必须显式绑定私网或回环 IPv4（`127/8`、`10/8`、`172.16-31/12`、`192.168/16`），严禁绑定 `0.0.0.0`、公网 IP 或通配 IPv6；全环境严禁映射 `apisix` 内部端口 `9090`/`9091`/`9092`/`9180`，正式环境严禁映射明文 `9080`；带 `skynet.metrics.port` 标签的服务严禁使用 `network_mode: host` 或映射其指标端口。
 - **私钥权限与仓外隔离**：APISIX `live/apisix.json` 严格执行 `0600`/`0640`（无 `0644` 兜底）；`INGRESS_HOME` 与 `INGRESS_LIVE_DIR` 强制使用绝对路径，`ingress/apisix-ctl.sh` 与 `run.sh` 强制拒绝 `INGRESS_HOME`、`certs/`、`state/`、`live/`、`--out-dir`、`INGRESS_LIVE_DIR` 或 `hosts.list` 本地 `live` 目录（含符号链接目标）落在程序仓库目录内，防止私钥误入 Git。
-- **单清单与开发组归属保护**：`run.sh` 在执行 `check`/`up`/`stop`/`down` 等操作前对固定 Compose 项目名强制执行 `working_dir` 归属校验（Docker 查询失败即 fail-closed 拒绝），防止不同状态目录误接管已有容器与数据卷。
+- **单清单与开发组归属保护**：`run.sh` 单清单入口除纯本地只读命令（`config`/`version`）外默认一律对 Compose 项目名强制执行 `working_dir` 归属校验（Docker 查询失败即 fail-closed 拒绝），且对全部建容器命令（`up`/`create`/`run`）强制先执行完整配置与端口红线预检，防止跨目录误接管或借 `create` + `start` 绕过校验。
 - **生产监控必填项**：`envs/prod-monitor-agent.env` 必须显式配置 `PROMETHEUS_REMOTE_WRITE_URL`、`LOKI_PUSH_URL` 与 `ALLOY_HOST_INSTANCE`（绝不默认回退 `127.0.0.1`）；`envs/prod-monitor-center.env` 必须显式配置 `CENTER_BIND_HOST`、`GRAFANA_ADMIN_PASSWORD` 与仓外真实存在的 `ALERTMANAGER_CONFIG_FILE`（禁止指向仓内默认 `receiver: "null"` 配置）。
 - **`INFRA_ROOT` 挂载与无残留升级**：Compose 文件中全部程序侧只读挂载必须使用 `${INFRA_ROOT:?}` 绝对路径，确保配合外部 `--project-dir` 状态目录与版本化只读程序目录运行时挂载源始终指向当前版本目录；严禁覆盖解压旧版本程序目录。
 - **`dev init` fail-closed**：`run.sh dev init` 仅管理 `mongo.password` / `redis.password`（绝不生成游戏 `auth.secret` / `admin.secret`），遇已有容器/数据卷缺失凭证、Docker 不可用、空文件或 MongoDB 8.0（UID 999）不可读一律失败退出。

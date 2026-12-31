@@ -414,7 +414,7 @@ wait "$p2"
 [ -s "$EXT_CONC/secrets/dev/mongo.password" ]
 [ -s "$EXT_CONC/secrets/dev/redis.password" ]
 
-# 7. 单清单入口归属校验（P1-3）：覆盖 check/up/stop/down，Docker 查询失败一律 fail-closed，绝不进入 compose 执行
+# 7. 单清单入口归属校验与建容器预检（默认全拦仅豁免 config/version；create/run 强制 check_single_env）
 OWN_MOCK_BIN="$TMP_ROOT/own_mock_bin"
 OWN_TRACE="$TMP_ROOT/own_compose_trace"
 mkdir -p "$OWN_MOCK_BIN"
@@ -442,7 +442,7 @@ exec "$REAL_DOCKER" "$@"
 EOF
 chmod +x "$OWN_MOCK_BIN/docker"
 
-for sub in check up stop down; do
+for sub in check up create run start stop down restart rm kill pause unpause exec; do
     : > "$OWN_TRACE"
     assert_fail "单清单 data $sub 遇其他状态目录归属必须拒绝" \
         env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="/other/state/dir" \
@@ -455,9 +455,30 @@ for sub in check up stop down; do
     [ ! -s "$OWN_TRACE" ] || { printf 'Docker 查询失败时 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
 done
 
+# 纯本地只读 config 保持豁免（离线渲染不依赖 Docker 守护进程）
+PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_DOCKER_FAIL=1 \
+    sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data config >/dev/null
+
 # 同目录归属放行
 PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="$DEV_STATE" \
     sh "$RO_PROG/run.sh" --project-dir "$DEV_STATE" data check >/dev/null
+
+# create / run 必须先执行 check_single_env，禁止借 create + start 绕过端口/配置红线
+BAD_CREATE_STATE="$TMP_ROOT/bad_create_state"
+mkdir -p "$BAD_CREATE_STATE/envs" "$BAD_CREATE_STATE/secrets/dev"
+printf 'guard-mongo-pw\n' > "$BAD_CREATE_STATE/secrets/dev/mongo.password"
+printf 'guard-redis-pw\n' > "$BAD_CREATE_STATE/secrets/dev/redis.password"
+cat > "$BAD_CREATE_STATE/envs/data.local.env" <<'EOF'
+DATA_BIND_HOST=0.0.0.0
+SECRETS_DIR=./secrets/dev
+EOF
+for sub in create run; do
+    : > "$OWN_TRACE"
+    assert_fail "单清单 data $sub 在非法端口绑定下必须被 check_single_env 拦截" \
+        env PATH="$OWN_MOCK_BIN:$PATH" MOCK_OWN_WD="$BAD_CREATE_STATE" \
+        sh "$RO_PROG/run.sh" --project-dir "$BAD_CREATE_STATE" data "$sub"
+    [ ! -s "$OWN_TRACE" ] || { printf '非法配置下 data %s 不应进入 compose: %s\n' "$sub" "$(cat "$OWN_TRACE")" >&2; exit 1; }
+done
 
 # 8. 宿主机环境变量不得覆写 monitoring/images.env 钉死版本（P2-2）
 mon_pinned=$(
@@ -498,7 +519,7 @@ assert_fail "单清单 ingress check 必须拒绝相对路径 INGRESS_HOME" \
 assert_fail "dev check 必须拒绝相对路径 INGRESS_HOME" \
     sh "$RO_PROG/run.sh" --project-dir "$REL_ING_STATE" dev check
 
-# 10. 离线镜像导出 export-data / export-ingress / export-monitoring 正常导出与 docker save 失败 fail-closed（P1-1 & P1-2）
+# 10. 离线镜像导出 export-data / export-ingress / export-monitoring 正常导出、docker save 失败与清单阶段 inspect 失败 fail-closed
 EXP_MOCK_BIN="$TMP_ROOT/exp_mock_bin"
 EXP_OUT_DIR="$TMP_ROOT/exp_out"
 mkdir -p "$EXP_MOCK_BIN" "$EXP_OUT_DIR"
@@ -507,7 +528,12 @@ cat > "$EXP_MOCK_BIN/docker" <<'EOF'
 if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
     case "$*" in
         *"{{.Os}}/{{.Architecture}}"*) echo "linux/amd64" ;;
-        *"{{.Id}}"*) echo "sha256:abcdef0123456789" ;;
+        *"{{.Id}}"*)
+            if [ "${MOCK_INSPECT_ID_FAIL:-0}" = "1" ]; then
+                echo "mock inspect id failure" >&2
+                exit 1
+            fi
+            echo "sha256:abcdef0123456789" ;;
     esac
     exit 0
 fi
@@ -518,7 +544,8 @@ if [ "${1:-}" = "save" ]; then
         if [ -n "$out" ]; then printf 'partial-corrupt' > "$out"; else printf 'partial-corrupt'; fi
         exit "$MOCK_SAVE_RC"
     fi
-    if [ -n "$out" ]; then printf 'valid-fake-tar-payload' > "$out"; else printf 'valid-fake-tar-payload'; fi
+    payload="${MOCK_SAVE_PAYLOAD:-valid-fake-tar-payload}"
+    if [ -n "$out" ]; then printf '%s' "$payload" > "$out"; else printf '%s' "$payload"; fi
     exit 0
 fi
 exit 1
@@ -552,6 +579,38 @@ for pair in "export-data:DATA_ARCHIVE" "export-ingress:INGRESS_ARCHIVE" "export-
     for leftover in "$EXP_OUT_DIR"/fail-"${tgt}".tar.gz*; do
         if [ -e "$leftover" ]; then
             printf '断言失败：%s 失败后残留临时文件 %s\n' "$tgt" "$leftover" >&2
+            exit 1
+        fi
+    done
+done
+
+# 10c. 清单阶段 docker image inspect 失败时，三目标须保留原有归档与原有清单且不残留临时文件
+for triple in "export-data:DATA_ARCHIVE:data.tar.gz" "export-ingress:INGRESS_ARCHIVE:ingress.tar.gz" "export-monitoring:MONITORING_ARCHIVE:mon.tar.gz"; do
+    tgt=${triple%%:*}
+    rest=${triple#*:}
+    var=${rest%%:*}
+    fname=${rest#*:}
+    arc="$EXP_OUT_DIR/$fname"
+    man="${arc}.manifest.txt"
+    before_sig=$(python3 - "$arc" "$man" <<'PY'
+import hashlib, sys
+for p in sys.argv[1:]:
+    print(hashlib.sha256(open(p, "rb").read()).hexdigest())
+PY
+)
+    assert_fail "$tgt 在清单 inspect 失败时必须非 0 退出" \
+        env PATH="$EXP_MOCK_BIN:$PATH" OFFLINE=1 MOCK_INSPECT_ID_FAIL=1 MOCK_SAVE_PAYLOAD="new-payload-must-not-replace" \
+        make -C "$INFRA_ROOT" "$tgt" "${var}=$arc"
+    after_sig=$(python3 - "$arc" "$man" <<'PY'
+import hashlib, sys
+for p in sys.argv[1:]:
+    print(hashlib.sha256(open(p, "rb").read()).hexdigest())
+PY
+)
+    [ "$before_sig" = "$after_sig" ] || { printf '断言失败：%s inspect 失败后破坏了既有归档或清单一致性\n' "$tgt" >&2; exit 1; }
+    for leftover in "$arc".*.tmp.*; do
+        if [ -e "$leftover" ]; then
+            printf '断言失败：%s inspect 失败后残留临时文件 %s\n' "$tgt" "$leftover" >&2
             exit 1
         fi
     done

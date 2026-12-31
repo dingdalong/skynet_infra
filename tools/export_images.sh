@@ -1,7 +1,7 @@
 #!/bin/sh
 # 离线镜像导出工具（供 Makefile export-data / export-ingress / export-monitoring 复用）：
-# - 先 docker save -o 写临时 tar，确认退出码为 0 后再压缩并原子 mv，杜绝管道掩盖 docker save 失败；
-# - manifest 同步走临时文件原子替换；
+# - 先 docker save -o 写临时 tar，确认退出码为 0 后再压缩，杜绝管道掩盖 docker save 失败；
+# - 归档与 manifest 两个临时文件全部生成成功后才先后原子 mv 替换正式文件，杜绝中途失败留下新归档配旧清单；
 # - --monitoring 模式先清理宿主机 5 个监控镜像变量再加载 monitoring/images.env，防宿主机覆盖钉死版本。
 set -eu
 
@@ -66,7 +66,6 @@ case "$output" in
         docker save -o "$tmp_out" "$@"
         ;;
 esac
-mv -f "$tmp_out" "$output"
 
 {
     printf 'created_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -77,6 +76,8 @@ mv -f "$tmp_out" "$output"
         printf 'image=%s platform=%s id=%s\n' "$img" "$p" "$id"
     done
 } > "$tmp_manifest"
+
+mv -f "$tmp_out" "$output"
 mv -f "$tmp_manifest" "$manifest"
 trap - EXIT INT TERM
 

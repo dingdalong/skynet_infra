@@ -478,13 +478,19 @@ for vol in ap.get("volumes") or []:
             check_single_env
             run_compose "$COMPOSE_PROJECT" up -d --remove-orphans "$@"
             ;;
-        stop|down|create|start|restart|rm|kill)
+        create|run)
             check_compose_args "$@"
             check_project_ownership "$COMPOSE_PROJECT" "$PROJECT_DIR"
+            check_single_env
+            run_compose "$COMPOSE_PROJECT" "$subcmd" "$@"
+            ;;
+        config|version)
+            check_compose_args "$@"
             run_compose "$COMPOSE_PROJECT" "$subcmd" "$@"
             ;;
         *)
             check_compose_args "$@"
+            check_project_ownership "$COMPOSE_PROJECT" "$PROJECT_DIR"
             run_compose "$COMPOSE_PROJECT" "$subcmd" "$@"
             ;;
     esac
