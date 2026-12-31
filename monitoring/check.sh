@@ -94,7 +94,7 @@ docker run --rm --network none \
     "$LOKI_IMAGE" \
     -config.file=/etc/loki/loki.yml -verify-config
 
-# 5. Grafana Alloy 配置校验
+# 5. Grafana Alloy 配置校验与 app/area 标签提取正则回归测试（覆盖单字符 APP_NAME）
 docker run --rm --network none \
     -e PROMETHEUS_REMOTE_WRITE_URL="http://127.0.0.1:9090/api/v1/write" \
     -e LOKI_PUSH_URL="http://127.0.0.1:3100/loki/api/v1/push" \
@@ -102,6 +102,35 @@ docker run --rm --network none \
     --mount "type=bind,src=$mon_dir/alloy/config.alloy,dst=/etc/alloy/config.alloy,readonly" \
     "$ALLOY_IMAGE" \
     validate /etc/alloy/config.alloy
+
+python3 - "$mon_dir/alloy/config.alloy" <<'PY'
+import pathlib
+import re
+import sys
+
+alloy_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+# 匹配 metrics 与 logs 共 4 处提取 app / area 的 relabel 正则
+rule_re = re.compile(
+    r'regex\s*=\s*"([^"]+)"\s*\n\s*target_label\s*=\s*"(app|area)"\s*\n\s*replacement\s*=\s*"\$(1|2)"'
+)
+matches = rule_re.findall(alloy_text)
+assert len(matches) == 4, f"期望 config.alloy 包含 4 处 app/area 提取正则，实际={len(matches)}"
+assert sum(1 for _, lbl, _ in matches if lbl == "app") == 2, f"期望 2 处 app 提取规则，实际={matches}"
+assert sum(1 for _, lbl, _ in matches if lbl == "area") == 2, f"期望 2 处 area 提取规则，实际={matches}"
+for pattern, label, grp in matches:
+    compiled = re.compile(pattern)
+    for sample, exp_app, exp_area in (
+        ("a-1-game", "a", "1"),
+        ("demo_x-23-center", "demo_x", "23"),
+    ):
+        m = compiled.match(sample)
+        assert m is not None, f"Alloy {label} 正则未匹配合法节点标签 {sample!r}: {pattern}"
+        expected = exp_app if label == "app" else exp_area
+        assert m.group(int(grp)) == expected, f"Alloy {label} 提取错误 {sample!r}: got={m.group(int(grp))!r}"
+    for bad in ("3-1-game", "a-0-gate", "A-1-game"):
+        assert compiled.match(bad) is None, f"Alloy {label} 正则误匹配非法节点标签 {bad!r}: {pattern}"
+print("Alloy app/area 标签提取正则回归测试通过（含单字符 APP_NAME）")
+PY
 
 # 6. Grafana 看板 JSON 语法、UID 唯一性与关键面板结构校验
 python3 - "$mon_dir/grafana/dashboards" <<'PY'

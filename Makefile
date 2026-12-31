@@ -20,7 +20,7 @@ help:
 		"  make check              执行完整日常门禁（monitor-check + deploy-check + test-apisix-ctl）" \
 		"  make monitor-check      离线校验监控栈全部配置、规则单测、看板与 run.sh 挂载归属" \
 		"  make deploy-check       校验 6 份清单红线、INFRA_ROOT 挂载归属、文档链接与 dev init 状态机" \
-		"  make test-apisix-ctl    执行 apisix-ctl.sh 纯离线单测（含仓外私钥路径守卫）" \
+		"  make test-apisix-ctl    执行 apisix-ctl.sh 纯离线单测（含仓外运行态路径守卫）" \
 		"  make test-ingress       跨仓联调：真容器 APISIX + 游戏三节点端到端验收（需传入 SKYNET_GAME_DIR 与三节点镜像）" \
 		"  make test-shared-dev    跨仓联调：共享开发双游戏三区隔离全链路验收（需传入 SKYNET_GAME_DIR）" \
 		"  make export-data        导出数据组离线镜像包（mongo:8.0 + redis:7.2）" \

@@ -9,7 +9,7 @@
 - **零配置真实 IP 透传**：云安全组保证运维 7 层 LB 是访问接入机 `9080` 的唯一入口。[ingress/config.yaml](../ingress/config.yaml) 静态设置 `real_ip_header: X-Forwarded-For`、`real_ip_recursive: "off"` 与 `real_ip_from: ["0.0.0.0/0"]`——跨云无需配置或同步 LB 网段，始终取 LB 追加在最右侧的玩家真实 IP（客户端伪造前序头无效），避免所有玩家在 Gate 侧被聚合为同一个 LB 内网 IP 触发单 IP 限流。
 - **精确路径原样转发**：每个游戏物理大区经 `apisix-ctl.sh gate-add` 维护精确 Route `/g/<APP_NAME>/area_<AREA_ID>/ws`（`enable_websocket: true`，**禁用 `proxy-rewrite`**），转发至该大区等价 Gate Upstream 池（`least_conn`、`timeout: connect 5s / send 120s / read 120s`、`checks.active.type = tcp` 直探 Gate WS 端口）。
 - **安全组与端口红线**：
-  - 接入机 `9080` 默认绑定 `0.0.0.0`，由云安全组**仅放行运维 7 层 LB**；严禁将内部端口 `9090`（Control API）、`9092`（Prometheus 指标）或 `9180` 映射到宿主机。
+  - 接入机 `9080` 默认绑定 `0.0.0.0`，由云安全组**仅放行运维 7 层 LB**；严禁将内部端口 `9090`（Control API）、`9091`、`9092`（Prometheus 指标）或 `9180` 映射到宿主机。
   - Alloy 直接从容器内网抓取 `9092/apisix/prometheus/metrics`（标注 `skynet.metrics.port: "9092"`）。
   - 内部版本探针 `/_ingress/rev` 经 `realip_remote_addr == 127.0.0.1` 仅允许容器本机回环访问，外部即使伪造 `X-Forwarded-For: 127.0.0.1` 也会返回 `404`。
 

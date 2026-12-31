@@ -15,7 +15,7 @@
 | [envs/data.env](envs/data.env) · [stacks/data.yaml](stacks/data.yaml) | 开发数据组：MongoDB 8.0（初始化账号 `root`）+ Redis 7.2（环境变量 `MONGO_PASSWORD`/`REDIS_PASSWORD`） | `skynet-infra-dev-data` |
 | [envs/ingress.env](envs/ingress.env) · [stacks/apisix.yaml](stacks/apisix.yaml) | 开发公共接入组：APISIX 3.21.0 Standalone JSON（内网 HTTP/WS `9080`，无证书管理） | `skynet-infra-dev-ingress` |
 | [envs/monitor.env](envs/monitor.env) · [stacks/monitor-center.yaml](stacks/monitor-center.yaml) + [stacks/monitor-agent.yaml](stacks/monitor-agent.yaml) | 开发监控组：Prometheus / Alertmanager / Loki / Grafana + 本机 Alloy | `skynet-infra-dev-monitor` |
-| [envs/prod-apisix.env](envs/prod-apisix.env) | 正式接入节点（默认 `0.0.0.0:9080`，公网 TLS/域名由运维 7 层 LB 终结） | `skynet-infra-ingress-<STACK_ID>` |
+| [envs/prod-apisix.env](envs/prod-apisix.env) | 正式接入节点（默认 `0.0.0.0:9080`，公网 TLS/域名由运维 7 层 LB 终结） | `skynet-infra-ingress-<APISIX_NODE_NAME>`（由清单自动令 `STACK_ID=APISIX_NODE_NAME`） |
 | [envs/prod-monitor-center.env](envs/prod-monitor-center.env) | 正式中心监控栈（默认 `0.0.0.0` 交安全组控白名单，强制 `GRAFANA_ADMIN_PASSWORD` 与外部 `ALERTMANAGER_CONFIG_FILE`） | `skynet-infra-monitor-center` |
 | [envs/prod-monitor-agent.env](envs/prod-monitor-agent.env) | 正式宿主机唯一采集端 Alloy（强制远端推送 URL 与 `ALLOY_HOST_INSTANCE`） | `skynet-infra-monitor-agent` |
 | [ingress/apisix-ctl.sh](ingress/apisix-ctl.sh) | APISIX 路由灰度维护入口（强制仓外 `INGRESS_HOME`） | — |
@@ -45,7 +45,7 @@
 
 在固定状态目录（或本仓库目录）初始化并按需选择公共组：
 
-| 已有环境 | `--groups` / `INFRA_GROUPS` | 说明 |
+| 已有环境 | `dev init --groups`（或 `dev.local.env` 中 `INFRA_GROUPS`） | 说明 |
 | --- | --- | --- |
 | 空机器全套共享开发 | `data,ingress,monitor` | 启动全部三组公共设施 |
 | 单机直连开发 | `data`（默认） | 仅启 MongoDB + Redis，客户端直连本机 Gate 完整路径 |
@@ -79,7 +79,9 @@ sh run.sh --project-dir <状态目录> dev stop monitor
 
 > **一区一仓约定**：多个游戏项目或同一项目的多个物理大区共享本基础设施时，**每个物理大区对应 1 个独立的游戏本地仓库目录**（不在同一本地仓库里反复切换 `AREA_ID`），确保 `dev.local.env`、`PORT_FIX`、凭证、`data/` 配表热载与 `hotfix` 完全隔离。
 >
-> **全环境统一环境变量传递**：正式/测试环境由运维工具直接向进程注入环境变量（或写入 `0600` 的 `*.local.env`），本机开发由 `dev init`/`dev grant` 输出单份 `0600` 环境变量文件；Docker Compose 通过 `secrets: environment:` 将其挂载为容器内 `/run/secrets/*`，无 `secrets/` 目录且 `docker inspect` 不暴露明文密码。
+> **全环境统一环境变量传递**：正式/测试环境由运维工具直接向进程注入环境变量（或写入 `0600` 的 `*.local.env`），本机开发由 `dev init`/`dev grant` 输出单份 `0600` 环境变量文件，全环境无 `secrets/` 文件目录；数据库组（`stacks/data.yaml`）经 Docker Compose `secrets: environment:` 挂载为容器内 `/run/secrets/*`（`docker inspect` 不暴露明文密码），Grafana 管理员密码经容器环境变量 `GF_SECURITY_ADMIN_PASSWORD` 注入。
+>
+> **跨宿主机与 Linux 单机使用 `dev grant` 注意事项**：① Linux 单机请按顺序操作：`dev init` → 将 `envs/data.local.env` 的 `DATA_BIND_HOST` 设为游戏容器可达的宿主机私网或 Docker 网桥 IP（如 `172.17.0.1`；若保持 `127.0.0.1`，普通 Linux 网桥下的游戏容器无法访问宿主机回环端口；且 `DATA_BIND_HOST` 为 `127.0.0.1` 或 `0.0.0.0` 时，Linux `grants/*.env` 均不会写入 `MONGO_HOST`/`REDIS_HOST`）→ `dev up` 使端口绑定生效后再执行 `dev grant` → 下游执行 `dev-init`（已有 `dev.local.env` 时手工同步连接地址）；② 多机共享开发时 `grants/*.env` 会把公共机 `DATA_BIND_HOST` 写入 `GATE_WS_BIND_HOST`，在独立游戏开发机使用该文件初始化后须将 `GATE_WS_BIND_HOST` 改为游戏机自身监听地址（或 `127.0.0.1`）。
 
 | 公共组件 | 账号与凭证归属 | 与下游游戏项目连接方式 |
 | --- | --- | --- |

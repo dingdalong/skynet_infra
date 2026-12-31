@@ -31,11 +31,11 @@ groups:
       - alert: PlayerRequestSlow
         expr: |
           (
-            histogram_quantile(0.99, sum by (instance, msg, le) (rate(agent_request_duration_seconds_bucket[5m]))) > 0.5
+            histogram_quantile(0.99, sum by (instance, app, area, host, msg, le) (rate(agent_request_duration_seconds_bucket[5m]))) > 0.5
           )
           and
           (
-            sum by (instance, msg) (increase(agent_request_duration_seconds_count[5m])) >= 20
+            sum by (instance, app, area, host, msg) (increase(agent_request_duration_seconds_count[5m])) >= 20
           )
         for: 5m
         labels:

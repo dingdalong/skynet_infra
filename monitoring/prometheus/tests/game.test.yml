@@ -14,34 +14,34 @@ tests:
         values: '0 1 2 3 4'
       - series: 'alert_sent_total{instance="host-a/game",host="host-a",container="game-1",service=".alert"}'
         values: '0 0 2 2 2'
-      # SlowReq: 5 分钟内请求量 >= 20 且所有请求落在 (0.5, 1] 桶，p99 > 0.5s -> 触发告警
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="0.5"}'
+      # SlowReq: 5 分钟内请求量 >= 20 且所有请求落在 (0.5, 1] 桶，p99 > 0.5s -> 触发告警并保留 app/area/host 标签
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="SlowReq",le="0.5"}'
         values: '0x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="1"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="SlowReq",le="1"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="SlowReq",le="+Inf"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="SlowReq",le="+Inf"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="SlowReq"}'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="SlowReq"}'
         values: '0+10x12'
       # RareSlowReq: 5 分钟内仅 5 次请求（< 20），即使 p99 > 0.5s 也不触发误报
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="0.5"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="RareSlowReq",le="0.5"}'
         values: '0x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="1"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="RareSlowReq",le="1"}'
         values: '0+1x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="RareSlowReq",le="+Inf"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="RareSlowReq",le="+Inf"}'
         values: '0+1x12'
-      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="RareSlowReq"}'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="RareSlowReq"}'
         values: '0+1x12'
       # FastReq: 请求量充足但落在 <= 0.05 桶，不触发告警
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="0.05"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="FastReq",le="0.05"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="0.5"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="FastReq",le="0.5"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="1"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="FastReq",le="1"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",service=".agent_1",msg="FastReq",le="+Inf"}'
+      - series: 'agent_request_duration_seconds_bucket{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="FastReq",le="+Inf"}'
         values: '0+10x12'
-      - series: 'agent_request_duration_seconds_count{instance="host-a/game",service=".agent_1",msg="FastReq"}'
+      - series: 'agent_request_duration_seconds_count{instance="host-a/game",app="demo",area="1",host="host-a",service=".agent_1",msg="FastReq"}'
         values: '0+10x12'
       # 网关 WS 监听状态：gate-down 持续 0 满 2m 触发并在 5m 恢复；gate-ok 恒 1 不触发；gate-blip 仅短暂 0（1m）不触发
       - series: 'gate_ws_listening{instance="host-a/gate-down",service=".ws_gate"}'
@@ -90,6 +90,9 @@ tests:
           - exp_labels:
               severity: warning
               instance: host-a/game
+              app: demo
+              area: "1"
+              host: host-a
               msg: SlowReq
             exp_annotations:
               summary: "玩家请求 p99 耗时过高 (host-a/game SlowReq)"

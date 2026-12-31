@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 机器 / Docker | 主机 CPU、内存、磁盘空间/IO、网络；容器 CPU、内存（对比上限）、文件系统、网络、重启次数、日志行数/秒及 Alloy 自身存活 | `prometheus/rules/host.yml` · `grafana/dashboards/host-containers.json` |
 | Skynet 运行时 | 服务存活（`skynet_service_up`）、单服务 CPU Top、消息/秒、队列积压（`mqlen`）、协程数（`tasks`）、Lua 内存、进程 RSS、命令量/错误/耗时 | `prometheus/rules/skynet.yml` · `grafana/dashboards/overview.json` · `skynet-node.json` |
-| 游戏业务与接入层 | 在线人数、活跃 WS、登录量、玩家请求 p50/p95/p99 延迟与错误、存盘队列/确定性写失败、告警统计、Gate WS 监听与 APISIX 流量指标 | `prometheus/rules/game.yml` · `grafana/dashboards/game-overview.json` |
+| 游戏业务与接入层 | 在线人数、活跃 WS、登录量、玩家请求 p50/p95/p99 延迟与错误、存盘队列/确定性写失败与告警统计；`game.yml` 另含 Gate WS 监听告警；APISIX `9092` 指标由 Alloy 采集进 Prometheus 供按需查询与存活告警 | `prometheus/rules/game.yml` · `grafana/dashboards/game-overview.json` |
 
 ---
 
@@ -39,7 +39,7 @@
 - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`（`apisix` 为 `/apisix/prometheus/metrics`）；
 - `skynet.node`（可选）：节点名（游戏统一为 `<APP_NAME>-<AREA_ID>-<NODE_NAME>`）。
 
-Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签，并自动从 `<APP_NAME>-<AREA_ID>-<NODE_NAME>` 格式的 `skynet.node` 中解析出低基数 `app` 与 `area` 标签（同步作用于 Prometheus 指标、告警路由与 Loki 日志流）；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。在 Grafana 的「监控总览」「游戏总览」「Skynet 节点」看板顶部通过 `$app`、`$area` 下拉即可严格隔离单个项目或单个大区的指标、告警与日志；正式环境 Alertmanager 亦可通过 `matchers: [app="<APP_NAME>"]` 将告警路由至对应项目组群。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
+Alloy 抓取时附加 `job="skynet"`、`instance="<host>/<node>"`、`host`、`node`、`container` 标签，并自动从 `<APP_NAME>-<AREA_ID>-<NODE_NAME>` 格式的 `skynet.node` 中解析出低基数 `app` 与 `area` 标签（同步作用于 Prometheus 指标、告警路由与 Loki 日志流）；严禁带 `skynet.metrics.port` 的容器使用 `network_mode: host` 或将该端口映射到宿主机。在 Grafana 的「监控总览」「游戏总览」「Skynet 节点」看板顶部均可通过 `$app`、`$area` 下拉筛选单项目/单大区指标（其中「游戏总览」同步按 `$app`/`$area` 过滤告警计数与 Loki 日志，「监控总览」的告警列表展示全局触发中告警）；正式环境 Alertmanager 亦可通过 `matchers: [app="<APP_NAME>"]` 将告警路由至对应项目组群。`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后从 Docker 发现消失（由 `CollectorDown` 按 `host` 抑制同主机误报；主动永久下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默）。
 
 ### 2. 日志流与分级保留（7 天 / 90 天）
 

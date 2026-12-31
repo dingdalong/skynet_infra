@@ -142,14 +142,14 @@ discovery.relabel "skynet_metrics" {
   // 从标准节点标签 <APP_NAME>-<AREA_ID>-<NODE_NAME> 提取低基数 app / area 标签，支持多项目多区监控与告警分流。
   rule {
     source_labels = ["node"]
-    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    regex         = "^([a-z][a-z0-9_]*)-([1-9][0-9]*)-.+$"
     target_label  = "app"
     replacement   = "$1"
   }
 
   rule {
     source_labels = ["node"]
-    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    regex         = "^([a-z][a-z0-9_]*)-([1-9][0-9]*)-.+$"
     target_label  = "area"
     replacement   = "$2"
   }
@@ -178,7 +178,7 @@ prometheus.scrape "skynet" {
 }
 
 // 4b. 采集宿主机上全部容器的 stdout/stderr 日志 -> Loki
-// 标签严格限定为有界集合：instance（宿主机）、container、compose_service、kind(audit|alert|log)
+// 标签严格限定为有界集合：instance（宿主机）、app、area、container、compose_service、kind(audit|alert|log)
 // 拆为 Skynet 容器与其余容器两条互斥流，使多行 Lua 调用栈折叠仅作用于 Skynet 容器。
 discovery.relabel "skynet_docker_logs" {
   targets = discovery.docker.containers.targets
@@ -210,14 +210,14 @@ discovery.relabel "skynet_docker_logs" {
 
   rule {
     source_labels = ["__meta_docker_container_label_skynet_node"]
-    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    regex         = "^([a-z][a-z0-9_]*)-([1-9][0-9]*)-.+$"
     target_label  = "app"
     replacement   = "$1"
   }
 
   rule {
     source_labels = ["__meta_docker_container_label_skynet_node"]
-    regex         = "^([a-z][a-z0-9_]+)-([1-9][0-9]*)-.+$"
+    regex         = "^([a-z][a-z0-9_]*)-([1-9][0-9]*)-.+$"
     target_label  = "area"
     replacement   = "$2"
   }
