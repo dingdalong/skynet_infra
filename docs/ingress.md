@@ -70,3 +70,5 @@ INGRESS_HOME=<仓外目录> sh ingress/apisix-ctl.sh gate-add <APP_NAME> <AREA_I
 ```sh
 docker network disconnect dev-<APP_SLUG>-<AREA_ID>_default skynet-infra-dev-ingress-apisix-1
 ```
+
+> **开发期 IP 变化说明**：持续开发仅修改业务代码（`server/app/`）或配表（`data/`）并原地 `make -C server up` 时，`gate` 镜像未变且容器不重建、IP 不变，APISIX 路由无需改动；若因修改协议/配置重建 `gate`，或执行整区 `dev stop` / `reset-db` 再 `up`，Docker bridge 可能重分配 `gate` 容器 IP 导致 APISIX 返回 `502`，查新 IP 补执行一次 `apisix-ctl.sh gate-move` 即可恢复（Linux 共享机与正式服绑定宿主机固定私网 IP + `PORT_FIX`，无此问题；macOS 单机日常开发仍优先直连 `127.0.0.1:191NN`）。

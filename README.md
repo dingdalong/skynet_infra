@@ -54,6 +54,8 @@ sh run.sh dev stop monitor
 ```
 
 > `dev init` 采用 fail-closed 状态机：已存在凭证时幂等保留；检测到历史 `skynet-infra-dev-data` 容器或卷但凭证缺失、Docker 不可用或存在空文件时一律拒绝生成，避免破坏已有数据库认证。
+>
+> **停服顺序纪律**：停公共数据组优先使用 `sh run.sh dev stop data`（校验 `INFRA_GROUPS` 与状态目录归属且保留容器与数据卷，**不自动拦截运行中的游戏容器**），**切勿在依赖它的游戏节点未停止前执行 `dev stop data` 或 `run.sh data down`**——游戏 `game`/`center` 容器设置了 `stop_grace_period: 8760h` 存盘保档机制，MongoDB 不可达时会一直等待存盘排空而不强杀。
 
 ---
 
