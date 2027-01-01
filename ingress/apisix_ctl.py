@@ -43,6 +43,8 @@ IPV4_PORT_RE = re.compile(r"^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,
 
 DEFAULT_PROBE_TIMEOUT_SEC = 6.0
 DEFAULT_POST_REV_SETTLE_SEC = 1.0
+DEFAULT_SSH_TIMEOUT_SEC = 20.0
+DEFAULT_REMOTE_MTIME_WAIT_MAX_SEC = 5
 
 
 class CtlError(RuntimeError):
@@ -490,22 +492,32 @@ def parse_hosts_list(home: Path) -> list[HostTarget]:
         for req in ("name", "live", "container"):
             if not kv.get(req):
                 raise CtlError(f"{hfile}:{lineno}: 缺少必填项 {req}=")
-        if kind == "ssh" and not kv.get("host"):
-            raise CtlError(f"{hfile}:{lineno}: ssh 目标缺少 host=<user@ip>")
+        ssh_host = kv.get("host", "")
+        if kind == "ssh":
+            if not ssh_host:
+                raise CtlError(f"{hfile}:{lineno}: ssh 目标缺少 host=<user@ip>")
+            if ssh_host.startswith("-") or any(ch.isspace() for ch in ssh_host):
+                raise CtlError(f"{hfile}:{lineno}: 非法 ssh host={ssh_host!r}（禁止以 '-' 开头或包含空白）")
         name = kv["name"]
         if name in seen_names:
             raise CtlError(f"{hfile}:{lineno}: 重复的主机名 {name!r}")
         seen_names.add(name)
         if kind == "local":
             reject_repo_path(Path(kv["live"]), f"{hfile}:{lineno} local live 目录")
-        ssh_port = int(kv.get("port", "22"))
+        raw_port = kv.get("port", "22")
+        try:
+            ssh_port = int(raw_port)
+        except ValueError as exc:
+            raise CtlError(f"{hfile}:{lineno}: 非法 ssh port={raw_port!r}（必须为 1..65535 的整数）") from exc
+        if ssh_port < 1 or ssh_port > 65535:
+            raise CtlError(f"{hfile}:{lineno}: ssh 端口越界 port={ssh_port}（必须为 1..65535）")
         targets.append(
             HostTarget(
                 kind=kind,
                 name=name,
                 live_dir=kv["live"],
                 container=kv["container"],
-                ssh_host=kv.get("host", ""),
+                ssh_host=ssh_host,
                 ssh_port=ssh_port,
             )
         )
@@ -558,6 +570,32 @@ def rollback_live_dir_local(out_dir: Path) -> ExpectedSpec:
     return prev_spec
 
 
+def _ssh_timeout_sec() -> float:
+    raw = os.environ.get("INGRESS_SSH_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return DEFAULT_SSH_TIMEOUT_SEC
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise CtlError(f"非法 INGRESS_SSH_TIMEOUT_SEC={raw!r}（必须为大于 0 的有限数字）") from exc
+    if val <= 0 or val != val or val == float("inf"):
+        raise CtlError(f"非法 INGRESS_SSH_TIMEOUT_SEC={raw!r}（必须为大于 0 的有限数字）")
+    return val
+
+
+def _remote_mtime_wait_max_sec() -> int:
+    raw = os.environ.get("INGRESS_REMOTE_MTIME_WAIT_MAX_SEC", "").strip()
+    if not raw:
+        return DEFAULT_REMOTE_MTIME_WAIT_MAX_SEC
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise CtlError(f"非法 INGRESS_REMOTE_MTIME_WAIT_MAX_SEC={raw!r}（必须为正整数）") from exc
+    if val < 1 or val > 60:
+        raise CtlError(f"非法 INGRESS_REMOTE_MTIME_WAIT_MAX_SEC={raw!r}（必须为 1..60 的整数）")
+    return val
+
+
 def _ssh_base_cmd(target: HostTarget) -> list[str]:
     return [
         "ssh",
@@ -567,25 +605,59 @@ def _ssh_base_cmd(target: HostTarget) -> list[str]:
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=3",
+        "--",
         target.ssh_host,
     ]
+
+
+def _run_ssh(
+    target: HostTarget,
+    remote_cmd: str,
+    *,
+    action: str,
+    input_bytes: bytes | None = None,
+    timeout_sec: float | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    timeout = _ssh_timeout_sec() if timeout_sec is None else timeout_sec
+    cmd = _ssh_base_cmd(target) + [remote_cmd]
+    try:
+        return subprocess.run(
+            cmd,
+            input=input_bytes,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CtlError(
+            f"{action} {target.name} 超时（timeout={timeout:.1f}s，远端执行结果未知；"
+            "请核实目标机状态后通过 status/apply 收敛）"
+        ) from exc
 
 
 def _ssh_write_file(target: HostTarget, remote_path: str, content: str) -> None:
     q_path = shlex.quote(remote_path)
     q_dir = shlex.quote(str(Path(remote_path).parent))
-    cmd = _ssh_base_cmd(target) + [f"umask 022; mkdir -p {q_dir} && cat > {q_path}"]
-    proc = subprocess.run(cmd, input=content.encode("utf-8"), capture_output=True, check=False)
+    proc = _run_ssh(
+        target,
+        f"umask 022; mkdir -p {q_dir} && cat > {q_path}",
+        action=f"远端写入 {remote_path}",
+        input_bytes=content.encode("utf-8"),
+    )
     if proc.returncode != 0:
         raise CtlError(f"远端写入 {target.name}:{remote_path} 失败: {proc.stderr.decode('utf-8', errors='replace').strip()}")
 
 
 def write_live_dir_ssh(target: HostTarget, doc_json: str) -> ExpectedSpec | None:
     prev_spec: ExpectedSpec | None = None
-    get_prev = subprocess.run(
-        _ssh_base_cmd(target) + [f"cat {shlex.quote(target.live_dir + '/apisix.json')} 2>/dev/null || true"],
-        capture_output=True,
-        check=False,
+    get_prev = _run_ssh(
+        target,
+        f"cat {shlex.quote(target.live_dir + '/apisix.json')} 2>/dev/null || true",
+        action="ssh 读取旧配置",
     )
     if get_prev.returncode != 0:
         raise CtlError(f"ssh 连接 {target.name} 失败: {get_prev.stderr.decode('utf-8', errors='replace').strip()}")
@@ -600,6 +672,7 @@ def write_live_dir_ssh(target: HostTarget, doc_json: str) -> ExpectedSpec | None
 
     q_live = shlex.quote(target.live_dir)
     q_r_json = shlex.quote(r_tmp_json)
+    max_mtime_wait = _remote_mtime_wait_max_sec()
     remote_script = f"""set -eu
 tgt={q_live}/apisix.json
 trap 'rm -f {q_r_json} "$tgt.prev.tmp"' EXIT
@@ -611,14 +684,20 @@ fi
 chmod 0644 {q_r_json}
 if [ -f "$tgt" ]; then
   old_m=$(stat -c %Y "$tgt" 2>/dev/null || stat -f %m "$tgt")
+  waited=0
   while [ "$(date +%s)" -le "$old_m" ]; do
+    if [ "$waited" -ge {max_mtime_wait} ]; then
+      echo "remote mtime wait exceeded {max_mtime_wait}s (target mtime=${{old_m}} ahead of clock)" >&2
+      exit 1
+    fi
     sleep 1
+    waited=$((waited + 1))
   done
 fi
 touch {q_r_json}
 mv -f {q_r_json} "$tgt"
 """
-    proc = subprocess.run(_ssh_base_cmd(target) + [remote_script], capture_output=True, check=False)
+    proc = _run_ssh(target, remote_script, action="远端原子替换")
     if proc.returncode != 0:
         raise CtlError(f"远端原子替换 {target.name} 失败: {proc.stderr.decode('utf-8', errors='replace').strip()}")
     return prev_spec
@@ -626,28 +705,31 @@ mv -f {q_r_json} "$tgt"
 
 def rollback_live_dir_ssh(target: HostTarget) -> ExpectedSpec:
     q_live = shlex.quote(target.live_dir)
-    get_prev = subprocess.run(
-        _ssh_base_cmd(target) + [f"cat {q_live}/apisix.json.prev"],
-        capture_output=True,
-        check=False,
-    )
+    get_prev = _run_ssh(target, f"cat {q_live}/apisix.json.prev", action="ssh 读取备份配置")
     if get_prev.returncode != 0 or not get_prev.stdout.strip():
         raise CtlError(f"远端 {target.name} 缺少 apisix.json.prev，无法回滚")
     prev_spec = spec_from_apisix_doc(json.loads(get_prev.stdout.decode("utf-8")))
+    max_mtime_wait = _remote_mtime_wait_max_sec()
     remote_script = f"""set -eu
 tgt={q_live}/apisix.json
 trap 'rm -f "$tgt.rb.tmp"' EXIT
 [ -f "$tgt.prev" ]
 old_m=$(stat -c %Y "$tgt" 2>/dev/null || stat -f %m "$tgt" 2>/dev/null || echo 0)
+waited=0
 while [ "$(date +%s)" -le "$old_m" ]; do
+  if [ "$waited" -ge {max_mtime_wait} ]; then
+    echo "remote mtime wait exceeded {max_mtime_wait}s (target mtime=${{old_m}} ahead of clock)" >&2
+    exit 1
+  fi
   sleep 1
+  waited=$((waited + 1))
 done
 cat "$tgt.prev" > "$tgt.rb.tmp"
 chmod 0644 "$tgt.rb.tmp"
 touch "$tgt.rb.tmp"
 mv -f "$tgt.rb.tmp" "$tgt"
 """
-    proc = subprocess.run(_ssh_base_cmd(target) + [remote_script], capture_output=True, check=False)
+    proc = _run_ssh(target, remote_script, action="远端回滚")
     if proc.returncode != 0:
         raise CtlError(f"远端 {target.name} 回滚失败: {proc.stderr.decode('utf-8', errors='replace').strip()}")
     return prev_spec
@@ -665,7 +747,10 @@ def _http_get_in_container(target: HostTarget, port: int, path: str) -> tuple[in
     else:
         remote_cmd = f"docker exec {shlex.quote(target.container)} /bin/bash -c {shlex.quote(bash_script)}"
         cmd = _ssh_base_cmd(target) + [remote_cmd]
-    proc = subprocess.run(cmd, capture_output=True, check=False, timeout=8)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, check=False, timeout=8)
+    except subprocess.TimeoutExpired as exc:
+        raise CtlError(f"探测 {target.name} (127.0.0.1:{port}{path}) 超时（timeout=8s）") from exc
     if proc.returncode != 0:
         raise CtlError(
             f"探测 {target.name} (127.0.0.1:{port}{path}) 失败: "

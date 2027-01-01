@@ -408,7 +408,86 @@ def main() -> None:
             for p in ro_ingress.rglob("*"):
                 os.chmod(p, 0o644 if p.is_file() else 0o755)
 
-        print("apisix-ctl.sh 离线单测全部通过（10 组核心场景，零证书/零 UID 权限负担）")
+        # 11. SSH 目标加固校验：拒绝 - 开头 host 注入、非法端口、SSH 总时限超时与未来 mtime 等待上限
+        ssh_home = root / "ssh_home"
+        ssh_live = root / "ssh_live"
+        ssh_live.mkdir(parents=True, exist_ok=True)
+        ssh_bin = root / "ssh_bin"
+        ssh_bin.mkdir(parents=True, exist_ok=True)
+        ssh_log = root / "ssh_calls.jsonl"
+        ssh_mode = root / "ssh_mode.txt"
+        ssh_shim = ssh_bin / "ssh"
+        ssh_shim.write_text(
+            f"""#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+with open({str(ssh_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+
+mode = Path({str(ssh_mode)!r}).read_text(encoding="utf-8").strip() if Path({str(ssh_mode)!r}).is_file() else "run"
+if mode == "hang_swap" and "mv -f" in args[-1]:
+    time.sleep(5)
+    sys.exit(0)
+if mode == "exec_local":
+    cmd = args[-1]
+    proc = subprocess.run(["sh", "-c", cmd], input=sys.stdin.buffer.read(), capture_output=True, check=False)
+    sys.stdout.buffer.write(proc.stdout)
+    sys.stderr.buffer.write(proc.stderr)
+    sys.exit(proc.returncode)
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        os.chmod(ssh_shim, 0o755)
+
+        ssh_env = dict(env)
+        ssh_env["INGRESS_HOME"] = str(ssh_home)
+        ssh_env["PATH"] = f"{ssh_bin}:{env['PATH']}"
+        ssh_env["INGRESS_SSH_TIMEOUT_SEC"] = "1"
+        ssh_env["INGRESS_REMOTE_MTIME_WAIT_MAX_SEC"] = "1"
+        run_ctl(ssh_env, "render", "--init")
+
+        # 11a. 拒绝以 '-' 开头的 SSH host 注入与非法端口
+        for bad_line in (
+            f"ssh name=bad1 host=-oProxyCommand=evil live={ssh_live} container=c1\n",
+            f"ssh name=bad2 host=ops@10.0.0.9 port=0 live={ssh_live} container=c1\n",
+            f"ssh name=bad3 host=ops@10.0.0.9 port=65536 live={ssh_live} container=c1\n",
+            f"ssh name=bad4 host=ops@10.0.0.9 port=abc live={ssh_live} container=c1\n",
+        ):
+            (ssh_home / "state" / "hosts.list").write_text(bad_line, encoding="utf-8")
+            run_ctl(ssh_env, "apply", expect_ok=False)
+
+        # 11b. 合法 SSH 配置在远端原子替换挂起时：必须在 INGRESS_SSH_TIMEOUT_SEC 内超时、保留 deploy.state 且不叠发回滚
+        (ssh_home / "state" / "hosts.list").write_text(
+            f"ssh name=edge_ssh host=ops@10.0.0.9 port=2222 live={ssh_live} container=c1\n",
+            encoding="utf-8",
+        )
+        ssh_mode.write_text("hang_swap", encoding="utf-8")
+        res_to = run_ctl(ssh_env, "apply", expect_ok=False)
+        assert "超时" in res_to.stderr and "远端执行结果未知" in res_to.stderr, res_to.stderr
+        assert (ssh_home / "state" / "deploy.state").is_file()
+        ds = json.loads((ssh_home / "state" / "deploy.state").read_text(encoding="utf-8"))
+        assert ds["hosts"]["edge_ssh"]["status"] == "failed_unknown"
+        logged_calls = [json.loads(line) for line in ssh_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(logged_calls) == 3  # get_prev, write_tmp, swap(timeout); 绝无第 4 次重叠回滚调用
+        for call_args in logged_calls:
+            assert "ServerAliveInterval=5" in call_args
+            assert "ServerAliveCountMax=3" in call_args
+            assert "--" in call_args and call_args[call_args.index("--") + 1] == "ops@10.0.0.9"
+
+        # 11c. 远端文件 mtime 处于未来（时钟漂移）时，有界等待上限必须快速失败而非无限阻塞
+        future_target = ssh_live / "apisix.json"
+        future_target.write_text('{"routes":[],"upstreams":[]}\n', encoding="utf-8")
+        future_ts = int(os.stat(future_target).st_mtime) + 60
+        os.utime(future_target, (future_ts, future_ts))
+        ssh_mode.write_text("exec_local", encoding="utf-8")
+        ssh_env["INGRESS_SSH_TIMEOUT_SEC"] = "10"
+        res_mtime = run_ctl(ssh_env, "apply", expect_ok=False)
+        assert "remote mtime wait exceeded 1s" in res_mtime.stderr, res_mtime.stderr
+
+        print("apisix-ctl.sh 离线单测全部通过（11 组核心场景，含 SSH 超时/防注入/未来 mtime 守卫）")
 
 
 if __name__ == "__main__":
