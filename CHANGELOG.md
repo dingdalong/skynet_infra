@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.4
+
+- **APISIX 远端 SSH 发布超时与安全加固**：`ingress/apisix_ctl.py` 统一为所有远端 SSH 读写、原子替换、回滚与探测补充可配置超时上限（`INGRESS_SSH_TIMEOUT_SEC`，默认 `20s`）及 `ServerAliveInterval=5` / `ServerAliveCountMax=3` 保活参数，超时后显式报错「远端执行结果未知」并保留 `deploy.state` 供 `status`/`apply` 收敛（不叠发冲突回滚）；`parse_hosts_list` 拦截以 `-` 开头或含空白的 `host` 参数注入及非法端口（`1..65535`），`_ssh_base_cmd` 增加 `--` 分隔符；远端 `mtime` 等待循环增设上限（`INGRESS_REMOTE_MTIME_WAIT_MAX_SEC`，默认 `5s`），防止目标机时钟漂移导致无限阻塞。
+- **离线回归测试补齐**：`tests/apisix_ctl_test.sh` 新增第 11 组 SSH 专项用例，覆盖主机参数注入拦截、非法端口、SSH 挂起超时保留 `deploy.state` 且不重叠回滚以及未来 `mtime` 快速失败守卫。
+
 ## v0.3.3
 
 - **取消 `grants/root.env` 与统一最小权限签发**：开发环境不再自动导出 `grants/root.env`，公共管理员密码与随机生成的 Grafana 初始管理员密码统一留在状态目录；`dev grant` 改为加锁 + `.pending` 两阶段发布、对已有账号先验原密码再同步权限，MongoDB 收紧至 `readWrite` + `dbAdmin`、Redis ACL 收紧至白名单命令集，且 `docker exec` 不再通过命令行传密码。
